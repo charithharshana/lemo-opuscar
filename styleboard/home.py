@@ -127,7 +127,8 @@ def nav(t, home, lang, here=''):
     gh = (f'<a class="gh" href="{REPO_URL}" rel="noopener"' + (f' aria-label="{E(t("gh_stars", n=STARS))}"' if STARS else '')
           + f'>GitHub{f"<span>★ {STARS}</span>" if STARS else ""}</a>')
     cur = lambda k: ' aria-current="page"' if here == k else ''
-    links = (f'<a href="{home}opuscar98/"{cur("o98")}>OPUSCAR 98</a><a href="{home}thanks/"{cur("thanks")}>{E(t("nav_thanks"))}</a>{gh}')
+    comp = '' if 'zh/' in home else f'<a href="{home}compose/"{cur("compose")}>Compose</a>'
+    links = (comp + f'<a href="{home}opuscar98/"{cur("o98")}>OPUSCAR 98</a><a href="{home}thanks/"{cur("thanks")}>{E(t("nav_thanks"))}</a>{gh}')
     mlang = lang.replace(' class="lang"', ' class="lang-m"')   # the switch again, inside the phone's menu
     return (f' <nav class="links" aria-label="{E(t("nav"))}">{links}</nav>\n'
             f' <details class="menu"><summary aria-label="{E(t("menu"))}"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 9h14M2 13h14"/></svg></summary>'

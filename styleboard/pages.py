@@ -18,6 +18,7 @@ import site_config as C
 import gallery as G                                                       # words the old site had, install lines, the thank-you films, links
 import home as B                                                          # styleboard/home.py: the home page, words, card and picture markup, fonts
 import media as M                                                         # styleboard/media.py: where the media are, the label measures
+import compose as CMP                                                     # styleboard/compose.py: the standalone English composer
 
 E = html.escape
 ROOT = C.ROOT
@@ -702,6 +703,7 @@ def llms():
            f'- [README in Chinese]({BLOB}/README.zh-CN.md): the same in Simplified Chinese',
            f'- [Agent instructions]({BLOB}/AGENTS.md): how an agent directs a film in one of the styles',
            f'- [The Workbench]({B.LIVE}): every style on a long workbench, one station per category, with its demo film; in Chinese at {B.LIVE}zh/',
+           f'- [Composer]({B.LIVE}compose/): write a topic, pick a catalog style, and copy one brief for the video-production skill (English only; no video or paid API is called)',
            f'- [OPUSCAR 98]({B.LIVE}opuscar98/): 98 Years of Best Picture ({G.FEATURE["dur"]}), the feature film made with these tools',
            f'- [Thank-you films]({B.LIVE}thanks/): films made at 300, 800, 2,000, 3,000, 6,000 and 20,000 stars',
            f'- [OPUSCAR 98, all 98 styles]({B.LIVE}opuscar98/#styles): per film the style, a reusable style prompt, and the shots and direction '
@@ -841,7 +843,10 @@ def build_site(out, styles, categories, films=None, media=None):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         open(dst, 'w', encoding='utf-8').write(h)
         total += len(h.encode())
+    compose_path, compose_size = CMP.build_compose(out, DATA['styles'])
+    total += compose_size
+    print(f'  compose/index.html           {compose_size / 1024:6.1f} KB')
     sitemap(); llms()
     nc, nb = sans_sc(out)
     print(f'  fonts/noto-sans-sc.woff2      {nb / 1024:6.1f} KB ({nc} Chinese characters, the running text of every page)')
-    print(f'  {len(html_out) + 2} pages ({total / 1024:.0f} KB of HTML besides the home page), {n} media files placed; sitemap.xml, llms.txt, opuscar98/styles.json')
+    print(f'  {len(html_out) + 3} pages ({total / 1024:.0f} KB of HTML besides the home page), {n} media files placed; sitemap.xml, llms.txt, opuscar98/styles.json')
