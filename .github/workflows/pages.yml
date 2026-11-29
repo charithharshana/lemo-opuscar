@@ -30,6 +30,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+      - name: test the Composer
+        run: |
+          python3 styleboard/test_compose_page.py
+          python3 styleboard/test_composer_api.py
+          node --test styleboard/compose.test.mjs
       # the font subsets (fontTools, brotli); the faces too big for git are pinned in styleboard/fonts/fetch.py and kept between runs
       - run: python3 -m pip install --quiet fonttools brotli
       - uses: actions/cache@v4

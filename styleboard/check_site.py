@@ -73,7 +73,7 @@ if 'index.html' not in pages: sys.exit(f'check_site.py: no index.html in {SITE}'
 
 # 1. language twins
 for p, s in pages.items():
-    if p == '404.html': continue
+    if p in ('404.html', 'compose/index.html'): continue
     zh = p.startswith('zh/')
     twin = p[3:] if zh else 'zh/' + p
     if twin not in pages: bad.append(f'{p}: no {"English" if zh else "Chinese"} twin ({twin})')
@@ -126,6 +126,23 @@ for p, s in pages.items():
 # 7. the style pages run on into the bench (checked before the films, whose references it adds)
 catalog = json.load(open(os.path.join(HERE, 'catalog.json'), encoding='utf-8'))
 expected = [s['slug'] for s in catalog if s.get('dur', 0) > 0 and os.path.exists(os.path.join(HERE, '..', 'styles', s['slug'], 'STYLE.md'))]
+compose_expected = {s['slug'] for s in catalog if os.path.exists(os.path.join(HERE, '..', 'styles', s['slug'], 'STYLE.md'))}
+compose = pages.get('compose/index.html')
+if not compose:
+    bad.append('compose/index.html is missing (the English-only composer)')
+else:
+    if compose.lang != 'en' or not compose.noindex:
+        bad.append('compose/index.html: expected lang="en" and noindex')
+    if compose.alts:
+        bad.append('compose/index.html: the English-only composer should not declare language alternates')
+    if not {'compose-form', 'prompt-preview', 'copy-prompt', 'copy-status'} <= compose.ids:
+        bad.append('compose/index.html: the composer form, preview, copy button, or status is missing')
+    compose_raw = open(os.path.join(SITE, 'compose/index.html'), encoding='utf-8').read()
+    compose_options = set(re.findall(r'<option value="([\w-]+)" data-name=', compose_raw))
+    if compose_options != compose_expected:
+        bad.append(f'compose/index.html: {len(compose_options)} style options, the catalog has {len(compose_expected)}')
+    if re.search(r'<(video|audio|iframe)\b', compose_raw):
+        bad.append('compose/index.html: the composer should embed no media')
 benches, n_bench_refs = {}, 0
 for lang, pre in (('en', ''), ('zh', 'zh/')):
     styles_here = [p for p in pages if re.fullmatch(pre + r'styles/[\w-]+/index\.html', p)]
