@@ -16,6 +16,145 @@ IMAGE_MODELS = (
 )
 DEFAULT_IMAGE_MODEL = 'gpt-image-2.6-flare'
 
+NARRATION_STYLE = '''
+.cp-narration { width: 100%; max-width: 768px; margin: 0 auto 18px; border: 1px solid var(--cp-rule); border-radius: 16px; background: var(--cp-surface); }
+.cp-narration[open] { position: fixed; z-index: 80; top: max(12px, env(safe-area-inset-top)); left: 50%; width: min(1680px, calc(100vw - 24px)); max-width: 1680px; max-height: calc(100dvh - 24px - env(safe-area-inset-bottom)); margin: 0; transform: translateX(-50%); overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 24px 80px rgba(16,16,16,.24); }
+.cp-narration[open] { scrollbar-width: thin; scrollbar-color: var(--cp-rule-2) transparent; }
+.cp-narration[open]::-webkit-scrollbar { width: 10px; }
+.cp-narration[open]::-webkit-scrollbar-thumb { border: 3px solid var(--cp-bg); border-radius: 10px; background: var(--cp-rule-2); }
+.cp-narration-summary { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 13px 18px; font-size: 14px; font-weight: 600; }
+.cp-narration-summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid currentColor; transition: transform 140ms ease; }
+.cp-narration[open] .cp-narration-summary::before { transform: rotate(90deg); }
+.cp-narration-summary .cp-narration-badge { margin-left: auto; }
+.cp-narration[open] .cp-narration-summary { position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--cp-rule); background: var(--cp-surface); }
+.cp-narration-badge { color: var(--cp-muted); font-size: 13px; font-weight: 400; }
+.cp-narration-badge[data-state="ok"] { color: var(--cp-ok); }
+.cp-narration-badge[data-state="error"] { color: var(--cp-bad); }
+.cp-narration-body { padding: 0 18px 18px; }
+.cp-narration-body > .cp-panel-sub { max-width: 100ch; }
+.cp-narration-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
+.cp-narration-setup-main, .cp-narration-controls { min-width: 0; }
+.cp-narration-controls > .cp-narration-subtitle { margin: 0 0 9px; }
+#narration-panel .cp-help,
+#narration-panel .cp-mini,
+#narration-panel .cp-save,
+#narration-panel .cp-check,
+#narration-panel .cp-label { font-size: 0.75rem; }
+.cp-narration-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.cp-narration-lines-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 14px 0 7px; }
+.cp-narration-subtitle { margin: 0; font-size: 14px; }
+.cp-narration-lines-head #narration-save { margin-left: auto; }
+.cp-narration-field-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cp-narration-source textarea { display: block; width: 100%; min-height: 148px; max-height: 320px; padding: 10px 12px; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); color: var(--cp-ink); font-size: 0.86rem; line-height: 1.55; resize: vertical; }
+.cp-narration-source textarea::placeholder { color: var(--cp-faint); opacity: 1; }
+.cp-narration-source textarea:focus-visible { outline: 2px solid var(--cp-ink); outline-offset: 1px; }
+.cp-narration-source textarea:disabled { opacity: 0.64; }
+.cp-narration-source-foot { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; }
+.cp-narration-source-meta { margin: 0; color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.cp-narration-source-status { margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
+.cp-narration-source-status[data-state="saved"] { color: var(--cp-ok); }
+.cp-narration-source-status[data-state="dirty"] { color: var(--cp-ink-2); font-weight: 600; }
+.cp-narration-source-status[data-state="error"] { color: var(--cp-bad); }
+.cp-narration-segments { margin: 6px 0 0; }
+.cp-narration-segments summary { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; }
+.cp-narration-segments summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 3px solid transparent; border-bottom: 3px solid transparent; border-left: 4px solid currentColor; transition: transform 140ms ease; }
+.cp-narration-segments[open] summary::before { transform: rotate(90deg); }
+.cp-narration-segments summary:hover { color: var(--cp-ink); }
+.cp-narration-lines { display: grid; gap: 0; max-height: 210px; margin: 4px 0 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
+.cp-narration-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; padding: 6px 0; border: 0; border-bottom: 1px solid var(--cp-rule); border-radius: 0; background: transparent; }
+.cp-narration-line:last-child { border-bottom: 0; }
+.cp-narration-line-id { color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; line-height: 1.55; }
+.cp-narration-line-text { margin: 0; color: var(--cp-ink-2); font-size: 0.76rem; line-height: 1.5; overflow-wrap: anywhere; }
+.cp-narration-paid { margin: 12px 0 5px; color: var(--cp-ink-2); font-size: 0.77rem; }
+.cp-narration-confirm { margin: 5px 0 10px; }
+.cp-narration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cp-narration-actions .cp-save { min-height: 34px; }
+.cp-narration-job { margin-top: 12px; }
+.cp-narration-progress { width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--cp-fill); accent-color: var(--cp-ink); }
+.cp-narration-progress::-webkit-progress-bar { background: var(--cp-fill); }
+.cp-narration-progress::-webkit-progress-value { background: var(--cp-ink); }
+.cp-narration-progress::-moz-progress-bar { background: var(--cp-ink); }
+.cp-narration-log { max-height: 132px; margin-top: 8px; padding: 2px 0 2px 10px; border: 0; border-left: 2px solid var(--cp-rule-2); border-radius: 0; background: transparent; font-size: 0.75rem; line-height: 1.5; }
+#narration-submit:not(:disabled) { border-color: var(--cp-ink); background: var(--cp-ink); color: var(--cp-bg); }
+#narration-submit:not(:disabled):hover { border-color: #000; background: #000; color: var(--cp-bg); }
+#narration-submit:disabled,
+#narration-save:disabled,
+#narration-stop:disabled,
+#narration-retry:disabled,
+#narration-takes-refresh:disabled,
+#narration-refresh:disabled { opacity: 0.42; cursor: default; }
+#narration-submit:disabled:hover,
+#narration-save:disabled:hover,
+#narration-stop:disabled:hover,
+#narration-retry:disabled:hover { border-color: var(--cp-rule-2); background: var(--cp-bg); color: var(--cp-ink-2); }
+.cp-narration-review { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--cp-rule); }
+.cp-narration-review[hidden] { display: none; }
+.cp-narration-review-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 7px; }
+.cp-narration-review-summary { margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
+.cp-narration-audio-slot { padding: 2px 0 4px; }
+.cp-narration-audio { display: block; width: 100%; height: 40px; margin: 0 0 6px; }
+.cp-narration-audio-label { min-height: 1.35em; margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
+.cp-narration-takes { display: grid; gap: 0; max-height: 340px; margin: 7px 0 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
+.cp-take { padding: 8px 10px; border: 0; border-top: 1px solid var(--cp-rule); border-radius: 0; background: transparent; }
+.cp-take:first-child { border-top: 0; padding-top: 0; }
+.cp-take[data-current="1"] { background: var(--cp-fill-2); }
+.cp-take-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
+.cp-take-index { color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.cp-take-play { min-height: 28px; padding: 0 9px; border: 1px solid var(--cp-rule-2); border-radius: 7px; background: var(--cp-bg); color: var(--cp-ink-2); font-size: 0.75rem; font-weight: 600; }
+.cp-take-play:hover { border-color: var(--cp-ink-2); color: var(--cp-ink); }
+.cp-take-play:disabled { opacity: 0.42; cursor: default; }
+.cp-take-meta { color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.cp-take-badge { padding: 1px 6px; border-radius: 999px; background: var(--cp-fill); color: var(--cp-ink-2); font-size: 0.75rem; font-weight: 600; }
+.cp-take-badge[data-state="ok"] { background: #e9f5ee; color: var(--cp-ok); }
+.cp-take-badge[data-state="warn"] { background: #fff3e6; color: #8a4b00; }
+.cp-take-badge[data-state="error"] { background: #fdecea; color: var(--cp-bad); }
+.cp-take-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin-top: 5px; }
+.cp-take-script, .cp-take-heard { margin: 0; color: var(--cp-ink-2); font-size: 0.8125rem; line-height: 1.55; overflow-wrap: anywhere; }
+.cp-take-script { color: var(--cp-ink); }
+.cp-take-label { display: block; margin-bottom: 1px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; }
+.cp-word { border-radius: 3px; }
+.cp-word.is-active { background: var(--cp-ink); color: var(--cp-bg); }
+.cp-take-empty { color: var(--cp-muted); font-size: 0.75rem; font-style: italic; }
+@media (min-width: 1200px) {
+  .cp-narration-summary { padding-inline: 28px; }
+  .cp-narration-body { padding: 0 28px 28px; }
+  .cp-narration-setup { grid-template-columns: minmax(0, 1.1fr) minmax(360px, 0.9fr); gap: 28px; }
+  .cp-narration-review-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; }
+  .cp-narration-review-summary { justify-self: start; }
+  #narration-takes-refresh { justify-self: end; }
+  .cp-narration-audio-slot { padding-bottom: 10px; border-bottom: 1px solid var(--cp-rule); }
+  .cp-narration-audio { height: 44px; }
+  .cp-narration-takes { max-height: 460px; margin-top: 12px; }
+  .cp-take { padding: 10px 12px; }
+  .cp-take:first-child { padding-top: 0; }
+  .cp-take-grid { gap: 0; }
+  .cp-take-script { padding-right: 28px; }
+  .cp-take-heard { border-left: 1px solid var(--cp-rule); padding-left: 28px; }
+  .cp-take-script, .cp-take-heard { font-size: 0.875rem; line-height: 1.6; }
+}
+@media (pointer: coarse) {
+  #narration-panel .cp-mini,
+  #narration-panel .cp-save,
+  #narration-panel .cp-take-play,
+  #narration-panel .cp-field select,
+  #narration-panel .cp-check,
+  #narration-panel .cp-narration-audio { min-height: 40px; }
+  #narration-source { font-size: 1rem; }
+}
+@media (max-width: 639px), (max-height: 720px) and (max-width: 1024px) {
+  .cp-narration-grid { grid-template-columns: minmax(0, 1fr); }
+  .cp-take-grid { grid-template-columns: minmax(0, 1fr); }
+  #narration-source { min-height: 132px; font-size: 1rem; }
+  .cp-narration-actions .cp-save, .cp-take-play, .cp-narration-segments summary { min-height: 40px; }
+  #narration-panel .cp-field select,
+  #narration-panel .cp-check,
+  #narration-panel .cp-narration-audio { min-height: 40px; }
+  .cp-narration-lines, .cp-narration-takes { max-height: none; overflow: visible; }
+  .cp-narration-summary { padding-inline: 16px; }
+  .cp-narration-body { padding-inline: 16px; }
+}
+'''
+
 
 def groups(styles):
     out = []
@@ -58,7 +197,7 @@ def image_model_options():
 def render(styles):
     count = len(styles)
     title = 'Composer · Lemo-Opuscar'
-    desc = 'Describe a film in your own words and compose a ready-to-copy production prompt for the Lemo-Opuscar video skill. Text only; no paid video, image, or voice call.'
+    desc = 'Describe a film in your own words and compose a ready-to-copy production prompt for the Lemo-Opuscar video skill. The prompt is text only; optional local narration runs through the local launcher after an explicit paid confirmation.'
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -73,6 +212,7 @@ def render(styles):
 <link rel="preload" href="../fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/compose.css">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<style>{NARRATION_STYLE}</style>
 </head>
 <body>
 <a class="cp-skip" href="#main">Skip to the composer</a>
@@ -272,7 +412,91 @@ def render(styles):
         </div>
       </div>
     </form>
-    <p class="cp-scope">Built locally. Prompt text only. This page never calls a paid image or voice API; live voices and uploads need the local launcher.</p>
+    <details class="cp-narration" id="narration-panel">
+      <summary class="cp-narration-summary">
+        <span>Local narration</span>
+        <span class="cp-narration-badge" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</span>
+      </summary>
+      <div class="cp-narration-body">
+        <p class="cp-panel-sub">Edit the English narration source, save it, then record. The launcher groups sentences into natural TTS lines, sends them serially through AI33 with a short throttle, and runs local Whisper afterwards. This page never receives the AI33 token. Sinhala translation is not implemented here.</p>
+        <div class="cp-narration-setup">
+          <div class="cp-narration-setup-main">
+            <div class="cp-narration-grid">
+              <div class="cp-field">
+                <label class="cp-label" for="narration-project">Video project</label>
+                <select id="narration-project" aria-describedby="narration-project-help">
+                  <option value="">Loading projects…</option>
+                </select>
+                <div class="cp-narration-field-actions">
+                  <button class="cp-mini" id="narration-refresh" type="button">Refresh projects</button>
+                </div>
+                <p class="cp-help" id="narration-project-help">Only safe project folders under videos/ are listed. The launcher writes only to that project's voice/ directory.</p>
+              </div>
+              <div class="cp-field">
+                <label class="cp-label" for="narration-voice">Voice</label>
+                <select id="narration-voice" aria-describedby="narration-voice-help">
+                  <option value="clone_2698781" data-name="Aaron Ralby" selected>Aaron Ralby — clone_2698781</option>
+                </select>
+                <p class="cp-help" id="narration-voice-help">Aaron Ralby (clone_2698781) is the verified default. One voice per job; the helper receives the exact name and id.</p>
+              </div>
+            </div>
+            <div class="cp-narration-source">
+              <div class="cp-narration-lines-head">
+                <h3 class="cp-narration-subtitle">English source</h3>
+                <p class="cp-narration-source-status" id="narration-source-status" role="status" aria-live="polite">No source saved.</p>
+                <button class="cp-mini" id="narration-save" type="button">Save source</button>
+              </div>
+              <label class="cp-sr-only" for="narration-source">English narration source</label>
+              <textarea id="narration-source" rows="8" maxlength="200000" spellcheck="true" autocomplete="off" placeholder="Paste or write the English narration script. Blank lines separate paragraphs." aria-describedby="narration-source-help narration-source-meta narration-source-status"></textarea>
+              <div class="cp-narration-source-foot">
+                <p class="cp-narration-source-meta" id="narration-source-meta">0 words · 0 characters</p>
+                <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
+              </div>
+              <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
+              <details class="cp-narration-segments" id="narration-segments-details">
+                <summary>Preview saved lines <span class="cp-help" id="narration-segments-summary">0 lines</span></summary>
+                <ol class="cp-narration-lines" id="narration-lines" aria-label="Saved narration lines"></ol>
+              </details>
+            </div>
+          </div>
+          <div class="cp-narration-controls">
+            <h3 class="cp-narration-subtitle">Recording</h3>
+            <p class="cp-help" id="narration-count" role="status" aria-live="polite">Save the source to see lines.</p>
+            <p class="cp-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
+            <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
+            <p class="cp-warn" id="narration-warning" role="status" aria-live="polite" hidden></p>
+            <p class="cp-narration-paid" id="narration-paid" role="status" aria-live="polite">Choose a project and save an English source.</p>
+            <label class="cp-check cp-narration-confirm" for="narration-confirm">
+              <input id="narration-confirm" type="checkbox">
+              <span>I approve up to <strong id="narration-paid-count">0</strong> paid AI33 line <span id="narration-paid-noun">requests</span> with <strong id="narration-paid-voice">Aaron Ralby (clone_2698781)</strong>.</span>
+            </label>
+            <div class="cp-narration-actions">
+              <button class="cp-save" id="narration-submit" type="button" disabled>Generate narration</button>
+              <button class="cp-mini" id="narration-stop" type="button" hidden>Stop after current line</button>
+              <button class="cp-mini" id="narration-retry" type="button" hidden>Retry unfinished</button>
+            </div>
+            <div class="cp-narration-job" id="narration-job" hidden>
+              <p class="cp-status" id="narration-status" role="status" aria-live="polite"></p>
+              <progress class="cp-narration-progress" id="narration-progress" max="1" value="0" aria-label="Narration job progress" hidden></progress>
+              <pre class="cp-pre cp-narration-log" id="narration-log" aria-label="Narration job log" hidden></pre>
+            </div>
+          </div>
+        </div>
+        <section class="cp-narration-review" id="narration-review" aria-labelledby="narration-review-title" hidden>
+          <div class="cp-narration-review-head">
+            <h3 class="cp-narration-subtitle" id="narration-review-title">Listen and compare</h3>
+            <p class="cp-narration-review-summary" id="narration-review-summary" role="status" aria-live="polite">No takes yet.</p>
+            <button class="cp-mini" id="narration-takes-refresh" type="button">Refresh takes</button>
+          </div>
+          <div class="cp-narration-audio-slot">
+            <audio class="cp-narration-audio" id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden></audio>
+            <p class="cp-narration-audio-label" id="narration-audio-label" role="status" aria-live="polite">Choose a line to play.</p>
+          </div>
+          <ol class="cp-narration-takes" id="narration-takes" aria-label="Narration takes"></ol>
+        </section>
+      </div>
+    </details>
+    <p class="cp-scope">Built locally. Prompt text only. Local narration runs only through the local launcher, after an explicit paid line and voice confirmation; this page never receives the AI33 token. The studio is English-source only; Sinhala translation is deferred and is not implemented here.</p>
   </div>
   <noscript><p class="cp-noscript">This composer builds the prompt in your browser. Turn on JavaScript to use it.</p></noscript>
 </main>

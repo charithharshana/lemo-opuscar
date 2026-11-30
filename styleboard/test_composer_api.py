@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -76,6 +77,29 @@ def _stop_voice(server, thread):
 
 def _json_body(body):
     return json.loads(body.decode('utf-8'))
+
+
+class _FakeNarrationProcess:
+    def __init__(self, lines=(), code=0, pid=4321, gate=None):
+        self.pid = pid
+        self._lines = list(lines)
+        self._code = code
+        self._gate = gate
+        self.returncode = None
+        self.stdout = self._stream()
+
+    def _stream(self):
+        for line in self._lines:
+            yield line
+        if self._gate is not None:
+            self._gate.wait(5)
+
+    def wait(self, timeout=None):
+        self.returncode = self._code
+        return self._code
+
+    def poll(self):
+        return self.returncode
 
 
 _DEFAULT_TOKEN = object()
@@ -162,9 +186,95 @@ class FilenameProjectTest(unittest.TestCase):
 
 
 class RepoRootTest(unittest.TestCase):
+    def setUp(self):
+        isolated = mock.patch.dict(os.environ, {composer_api.WORKSPACE_ROOT_ENV: ''})
+        isolated.start()
+        self.addCleanup(isolated.stop)
+
     def api_from(self, fake_file):
         with mock.patch.object(composer_api, '__file__', str(fake_file)):
             return composer_api.ComposerAPI(token_provider=lambda: '')
+
+    def workspace(self, temp):
+        project = Path(temp) / 'yt_hub'
+        module = project / 'modules' / 'lemo-opuscar'
+        styleboard = module / 'styleboard'
+        styleboard.mkdir(parents=True)
+        marker = project / '.kilo' / 'skills' / 'video-production' / 'scripts' / 'env_loader.py'
+        marker.parent.mkdir(parents=True)
+        marker.write_text('', encoding='utf-8')
+        (module / '.git').write_text('gitdir: ../../.git/modules/lemo-opuscar', encoding='utf-8')
+        fake_file = styleboard / 'composer_api.py'
+        fake_file.write_text('', encoding='utf-8')
+        return project, module, styleboard, fake_file
+
+    def test_module_cwd_and_submodule_root_resolve_the_workspace_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project, module, styleboard, fake_file = self.workspace(temp)
+            self.assertEqual(composer_api.find_repo_root(module), project.resolve())
+            self.assertEqual(composer_api.find_repo_root(styleboard), project.resolve())
+            previous = os.getcwd()
+            try:
+                os.chdir(module)
+                with mock.patch.object(composer_api, '__file__', str(fake_file)):
+                    api = composer_api.ComposerAPI(token_provider=lambda: '')
+            finally:
+                os.chdir(previous)
+            self.assertEqual(api.repo_root, project.resolve())
+            self.assertEqual(api.upload_root.resolve(), (project / 'videos').resolve())
+            self.assertEqual(
+                api.narration_script,
+                project.resolve() / composer_api.NARRATION_SCRIPT,
+            )
+
+    def test_explicit_workspace_env_wins_over_parent_markers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _project, _module, _styleboard, fake_file = self.workspace(temp)
+            chosen = Path(temp) / 'explicit-workspace'
+            chosen.mkdir()
+            with mock.patch.dict(
+                os.environ,
+                {composer_api.WORKSPACE_ROOT_ENV: str(chosen) + os.sep},
+            ):
+                with mock.patch.object(composer_api, '__file__', str(fake_file)):
+                    api = composer_api.ComposerAPI(token_provider=lambda: '')
+            self.assertEqual(api.repo_root, chosen.resolve())
+            self.assertEqual(api.upload_root.resolve(), (chosen / 'videos').resolve())
+            self.assertEqual(
+                api.narration_script,
+                chosen.resolve() / composer_api.NARRATION_SCRIPT,
+            )
+
+    def test_explicit_workspace_env_must_be_an_existing_folder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            missing = Path(temp) / 'missing'
+            with mock.patch.dict(
+                os.environ, {composer_api.WORKSPACE_ROOT_ENV: str(missing)}
+            ):
+                with self.assertRaises(composer_api.WorkspaceRootError):
+                    composer_api.find_repo_root()
+            file = Path(temp) / 'not-a-folder.txt'
+            file.write_text('x', encoding='utf-8')
+            with mock.patch.dict(
+                os.environ, {composer_api.WORKSPACE_ROOT_ENV: str(file)}
+            ):
+                with self.assertRaises(composer_api.WorkspaceRootError):
+                    composer_api.find_repo_root()
+
+    def test_explicit_constructor_root_wins_over_the_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            chosen = Path(temp) / 'chosen'
+            chosen.mkdir()
+            other = Path(temp) / 'other'
+            other.mkdir()
+            with mock.patch.dict(
+                os.environ, {composer_api.WORKSPACE_ROOT_ENV: str(other)}
+            ):
+                api = composer_api.ComposerAPI(
+                    repo_root=chosen,
+                    token_provider=lambda: '',
+                )
+            self.assertEqual(api.repo_root, chosen.resolve())
 
     def test_standalone_styleboard_uses_the_clone_root(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -594,6 +704,627 @@ class AttachmentStorageTest(unittest.TestCase):
                 os.rmdir(link)
             except OSError:
                 pass
+
+
+class NarrationJobTest(unittest.TestCase):
+    DEFAULT_SOURCE = (
+        'First sentence with enough words to stand alone.\n\n'
+        'Second sentence with enough words to stand alone.'
+    )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.uploads = self.root / 'videos'
+        self.project = self.uploads / 'film'
+        (self.project / 'assets').mkdir(parents=True)
+        self.script = self.root / 'tts_lines.py'
+        self.script.write_text('', encoding='utf-8')
+        self.commands = []
+
+    def make_api(self, process=None, **overrides):
+        process = process or _FakeNarrationProcess()
+
+        def factory(command, **kwargs):
+            self.commands.append((command, kwargs))
+            return process
+
+        options = {
+            'repo_root': self.root,
+            'upload_root': self.uploads,
+            'token_provider': lambda: 'fake-token',
+            'voice_cache_ttl': 0,
+            'narration_script': self.script,
+            'process_factory': factory,
+            'process_check': lambda pid: False,
+        }
+        options.update(overrides)
+        return composer_api.ComposerAPI(**options)
+
+    def save_source(self, api, text=None):
+        return api.save_narration_source(
+            {'project': 'film', 'text': self.DEFAULT_SOURCE if text is None else text}
+        )['source']
+
+    def payload(self, source=None, **overrides):
+        voice = overrides.pop('voice', {'id': composer_api.DEFAULT_VOICE_ID, 'name': composer_api.DEFAULT_VOICE_NAME})
+        data = {
+            'project': 'film',
+            'sourceRevision': (source or {}).get('revision', ''),
+            'voice': voice,
+            'noAsr': False,
+        }
+        data.update(overrides)
+        if 'confirm' not in data:
+            count = len((source or {}).get('lines') or [])
+            data['confirm'] = {
+                'sentences': count,
+                'voiceId': voice.get('id') if isinstance(voice, dict) else '',
+                'voiceName': voice.get('name') if isinstance(voice, dict) else '',
+            }
+        return data
+
+    def wait_for(self, api, statuses=('completed', 'failed', 'stopped'), timeout=5.0):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            last = api.narration_status('film')
+            if last['status'] in statuses:
+                return last
+            time.sleep(0.01)
+        self.fail(f'narration did not reach {statuses}: {last}')
+
+    def test_lists_only_safe_projects_and_saved_line_counts(self):
+        api = self.make_api()
+        source = self.save_source(api)
+        for name in ('other', '.hidden', 'Bad Name', 'CON'):
+            (self.uploads / name).mkdir()
+        payload = api.list_projects()
+        self.assertEqual([item['slug'] for item in payload['projects']], ['film', 'other'])
+        self.assertEqual(payload['projects'][0]['sentences'], len(source['lines']))
+        self.assertTrue(payload['projects'][0]['sourceSaved'])
+        self.assertIsNone(payload['projects'][1]['sentences'])
+        self.assertFalse(payload['projects'][1]['sourceSaved'])
+        self.assertEqual(payload['defaultVoice'], {'id': 'clone_2698781', 'name': 'Aaron Ralby'})
+
+    def test_narration_payload_imports_legacy_lines_and_saves_source(self):
+        (self.project / 'voice').mkdir()
+        (self.project / 'voice' / 'lines.json').write_text(
+            json.dumps([
+                {'id': 'l001', 'text': 'One sentence with enough words to stand alone.'},
+                {'id': 'l002', 'text': 'Two sentence with enough words to stand alone.', 'speed': 1.1},
+            ]),
+            encoding='utf-8',
+        )
+        api = self.make_api()
+        payload = api.narration_payload('film')
+        self.assertIsNotNone(payload['source'])
+        self.assertFalse(payload['source']['saved'])
+        self.assertEqual(payload['source']['language'], 'en')
+        self.assertEqual(len(payload['lines']), len(payload['source']['lines']))
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+        self.assertFalse((self.project / 'voice' / 'source.json').exists())
+
+        source = self.save_source(api)
+        payload = api.narration_payload('film')
+        self.assertTrue(payload['source']['saved'])
+        self.assertEqual(payload['source']['revision'], source['revision'])
+        self.assertEqual(payload['source']['text'], source['text'])
+        self.assertEqual([line['id'] for line in payload['lines']], [line['id'] for line in source['lines']])
+        self.assertTrue((self.project / 'voice' / 'source.json').is_file())
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+
+    def test_saving_over_a_corrupt_source_repairs_it(self):
+        voice = self.project / 'voice'
+        voice.mkdir(parents=True, exist_ok=True)
+        (voice / 'source.json').write_text('{not json', encoding='utf-8')
+        api = self.make_api()
+        source = self.save_source(api)
+        self.assertTrue(source['saved'])
+        self.assertEqual(len(source['lines']), 2)
+        self.assertTrue((voice / 'source.json').is_file())
+
+    def test_start_requires_a_saved_source_and_an_exact_paid_confirmation(self):
+        api = self.make_api()
+        source = self.save_source(api)
+        base = self.payload(source)
+        cases = []
+        missing = dict(base)
+        missing.pop('confirm')
+        cases.append(missing)
+        cases.append(self.payload(source, confirm={'sentences': 3, 'voiceId': base['voice']['id'], 'voiceName': base['voice']['name']}))
+        cases.append(self.payload(source, confirm={'sentences': 2, 'voiceId': 'clone_other', 'voiceName': base['voice']['name']}))
+        cases.append(self.payload(source, confirm={'sentences': 2, 'voiceId': base['voice']['id'], 'voiceName': 'Other'}))
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(composer_api.NarrationError) as caught:
+                    api.start_narration(payload)
+                self.assertEqual(caught.exception.status, 400)
+        with self.assertRaises(composer_api.NarrationError):
+            api.start_narration(self.payload(source, noAsr='yes'))
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload())
+        self.assertEqual(caught.exception.status, 409)
+        stale = dict(source)
+        stale['revision'] = 'stale'
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(stale))
+        self.assertEqual(caught.exception.status, 409)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source, onlyIds=['missing']))
+        self.assertEqual(caught.exception.status, 400)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source, onlyIds=[source['lines'][0]['id']], retryIds=[source['lines'][1]['id']]))
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(self.commands, [])
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+
+    def test_start_writes_production_lines_runs_the_cli_and_records_durable_status(self):
+        process = _FakeNarrationProcess([
+            'l001\t1.250s\tgenerated\tASR done\n',
+            'l002\t0.900s\tcached\tASR cached\n',
+        ])
+        api = self.make_api(process)
+        source = self.save_source(api)
+        started = api.start_narration(self.payload(source))
+        self.assertEqual(started['sentenceCount'], 2)
+        self.assertEqual(started['totalLines'], 2)
+        self.assertEqual(started['sourceRevision'], source['revision'])
+        self.assertEqual(started['status'], 'running')
+        state = self.wait_for(api)
+        self.assertEqual(state['status'], 'completed')
+        self.assertEqual(state['processed'], 2)
+        self.assertTrue(state['complete'])
+        self.assertEqual([item['id'] for item in state['results']], ['l001', 'l002'])
+        self.assertFalse(state['cancellable'])
+
+        command, popen = self.commands[0]
+        self.assertEqual(command[1], str(self.script))
+        self.assertIn('--lines', command)
+        self.assertIn('--out-dir', command)
+        self.assertEqual(command[command.index('--voice-name') + 1], 'Aaron Ralby')
+        self.assertEqual(command[command.index('--voice-id') + 1], 'clone_2698781')
+        self.assertEqual(command[command.index('--throttle') + 1], '1')
+        self.assertEqual(command[command.index('--wrapper-attempts') + 1], '2')
+        self.assertIn('--stop-file', command)
+        self.assertNotIn('--no-asr', command)
+        self.assertNotIn('--only-line', command)
+        self.assertNotIn('--retry-line', command)
+        self.assertEqual(Path(popen['cwd']).resolve(), self.root.resolve())
+        self.assertEqual(popen['env']['PYTHONUNBUFFERED'], '1')
+        self.assertEqual(popen['env']['PYTHONIOENCODING'], 'utf-8')
+
+        lines_file = self.project / 'voice' / 'composer-lines.json'
+        self.assertEqual(
+            json.loads(lines_file.read_text(encoding='utf-8')),
+            [{'id': line['id'], 'text': line['text']} for line in source['lines']],
+        )
+        source_file = self.project / 'voice' / 'source.json'
+        self.assertEqual(json.loads(source_file.read_text(encoding='utf-8'))['text'], source['text'])
+        status_file = self.project / 'voice' / 'out' / '.composer-job.json'
+        text = status_file.read_text(encoding='utf-8')
+        self.assertNotIn('fake-token', text)
+        self.assertNotIn(str(self.root), text)
+        self.assertEqual(json.loads(text)['status'], 'completed')
+
+        resumed = self.make_api(process_check=lambda pid: False).narration_status('film')
+        self.assertEqual(resumed['status'], 'completed')
+        self.assertEqual(resumed['jobId'], state['jobId'])
+
+    def test_retry_only_lines_reach_the_helper_as_only_and_forced_retry(self):
+        process = _FakeNarrationProcess(['l002\t1.000s\tgenerated\tASR done\n'])
+        api = self.make_api(process)
+        source = self.save_source(api)
+        selected = [source['lines'][1]['id']]
+        started = api.start_narration(self.payload(
+            source,
+            onlyIds=selected,
+            retryIds=selected,
+            confirm={'sentences': 1, 'voiceId': composer_api.DEFAULT_VOICE_ID, 'voiceName': composer_api.DEFAULT_VOICE_NAME},
+        ))
+        self.assertEqual(started['sentenceCount'], 1)
+        self.assertEqual(started['mode'], 'retry')
+        state = self.wait_for(api)
+        self.assertEqual(state['status'], 'completed')
+        command = self.commands[0][0]
+        self.assertEqual(command[command.index('--only-line') + 1], selected[0])
+        self.assertEqual(command[command.index('--retry-line') + 1], selected[0])
+
+    def test_provider_token_is_scrubbed_from_logs_and_status(self):
+        process = _FakeNarrationProcess([
+            'provider token fake-token\n',
+            'l001\t1.000s\tgenerated\n',
+            'l002\t1.000s\tgenerated\n',
+        ])
+        api = self.make_api(process)
+        source = self.save_source(api)
+        api.start_narration(self.payload(source))
+        state = self.wait_for(api)
+        self.assertEqual(state['status'], 'completed')
+        text = json.dumps(state)
+        self.assertNotIn('fake-token', text)
+        self.assertIn('provider token ***', text)
+        status_file = self.project / 'voice' / 'out' / '.composer-job.json'
+        self.assertNotIn('fake-token', status_file.read_text(encoding='utf-8'))
+
+    def test_custom_voice_and_no_asr_reach_the_helper(self):
+        process = _FakeNarrationProcess(['l001\t1.000s\tgenerated\n', 'l002\t1.000s\tgenerated\n'])
+        api = self.make_api(process)
+        source = self.save_source(api)
+        started = api.start_narration(self.payload(
+            source,
+            voice={'id': 'clone_custom', 'name': 'Voice One'},
+            noAsr=True,
+        ))
+        self.assertEqual(started['voice'], {'id': 'clone_custom', 'name': 'Voice One'})
+        state = self.wait_for(api)
+        self.assertEqual(state['status'], 'completed')
+        command = self.commands[0][0]
+        self.assertEqual(command[command.index('--voice-name') + 1], 'Voice One')
+        self.assertNotIn('--voice-id', command)
+        self.assertIn('--no-asr', command)
+
+    def test_one_job_at_a_time_and_stop_finishes_the_current_line(self):
+        gate = threading.Event()
+        process = _FakeNarrationProcess(['l001\t1.000s\tgenerated\n'], gate=gate)
+        api = self.make_api(process)
+        source = self.save_source(api)
+        api.start_narration(self.payload(source))
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            state = api.narration_status('film')
+            if state['processed'] >= 1:
+                break
+            time.sleep(0.01)
+        else:
+            self.fail('first job did not report progress')
+        self.assertTrue(state['cancellable'])
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source))
+        self.assertEqual(caught.exception.status, 409)
+        stopped = api.stop_narration('film')
+        self.assertTrue(stopped['stopRequested'])
+        marker = self.project / 'voice' / 'out' / '.narration-stop'
+        self.assertTrue(marker.is_file())
+        gate.set()
+        state = self.wait_for(api)
+        self.assertEqual(state['status'], 'stopped')
+        self.assertFalse(state['complete'])
+        self.assertEqual(state['processed'], 1)
+
+    def test_stop_without_a_running_job_is_refused(self):
+        api = self.make_api()
+        self.save_source(api)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.stop_narration('film')
+        self.assertEqual(caught.exception.status, 409)
+
+    def test_persisted_running_status_is_interrupted_or_orphaned_after_restart(self):
+        source = self.save_source(self.make_api())
+        status_dir = self.project / 'voice' / 'out'
+        status_dir.mkdir(parents=True, exist_ok=True)
+        status_file = status_dir / '.composer-job.json'
+        state = {
+            'schema': 1,
+            'jobId': 'job123',
+            'project': 'film',
+            'status': 'running',
+            'voice': {'id': 'clone_2698781', 'name': 'Aaron Ralby'},
+            'sentenceCount': 2,
+            'processed': 1,
+            'complete': False,
+            'noAsr': False,
+            'pid': 4242,
+            'results': [],
+            'logTail': [],
+            'cancellable': True,
+        }
+        status_file.write_text(json.dumps(state), encoding='utf-8')
+        interrupted = self.make_api(process_check=lambda pid: False).narration_status('film')
+        self.assertEqual(interrupted['status'], 'interrupted')
+        self.assertIn('restarted', interrupted['error'])
+        self.assertEqual(json.loads(status_file.read_text(encoding='utf-8'))['status'], 'interrupted')
+
+        status_file.write_text(json.dumps(state), encoding='utf-8')
+        api = self.make_api(process_check=lambda pid: True)
+        orphaned = api.narration_status('film')
+        self.assertEqual(orphaned['status'], 'orphaned')
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source))
+        self.assertEqual(caught.exception.status, 409)
+        (self.uploads / 'other').mkdir()
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source, project='other'))
+        self.assertEqual(caught.exception.status, 409)
+
+    def test_unsafe_projects_sources_and_voices_are_rejected(self):
+        api = self.make_api()
+        source = self.save_source(api)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source, project='../escape'))
+        self.assertEqual(caught.exception.status, 400)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source, project='missing'))
+        self.assertEqual(caught.exception.status, 404)
+        for text in ('', '   ', 'bad\x00text', 'x' * (composer_api.NARRATION_MAX_TOTAL_CHARS + 1)):
+            with self.subTest(size=len(text)):
+                with self.assertRaises(composer_api.NarrationError) as caught:
+                    api.save_narration_source({'project': 'film', 'text': text})
+                self.assertEqual(caught.exception.status, 400)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source, voice={'id': 'evil', 'name': 'Voice'}))
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(self.commands, [])
+
+    def test_missing_helper_is_unavailable_without_writing_source_or_lines(self):
+        api = self.make_api(narration_script=self.root / 'missing.py')
+        source = self.save_source(api)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.start_narration(self.payload(source))
+        self.assertEqual(caught.exception.status, 503)
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+        self.assertEqual(self.commands, [])
+
+    def test_takes_include_audio_words_and_transcript(self):
+        api = self.make_api()
+        source = self.save_source(api)
+        out = self.project / 'voice' / 'out'
+        (out / '.narration-status').mkdir(parents=True)
+        (out / 'dur.json').write_text(json.dumps({source['lines'][0]['id']: 1.5}), encoding='utf-8')
+        (out / 'words.json').write_text(json.dumps({
+            source['lines'][0]['id']: [['First', 0.0, 0.4], ['sentence', 0.4, 0.8]]
+        }), encoding='utf-8')
+        (out / f"{source['lines'][0]['id']}.wav").write_bytes(b'RIFF' + b'\x00' * 60)
+        (out / '.narration-status' / f"{source['lines'][0]['id']}.json").write_text(json.dumps({
+            'line_id': source['lines'][0]['id'],
+            'status': 'complete',
+            'wav': {'duration': 1.5},
+            'asr': {
+                'status': 'done',
+                'transcript': 'First sentence.',
+                'words': [['First', 0.0, 0.4], ['sentence', 0.4, 0.8]],
+                'match': True,
+                'language': 'en',
+            },
+        }), encoding='utf-8')
+        (out / '.narration-status' / f"{source['lines'][1]['id']}.json").write_text(json.dumps({
+            'line_id': source['lines'][1]['id'],
+            'status': 'failed',
+            'error': 'provider failed',
+        }), encoding='utf-8')
+        payload = api.narration_takes('film')
+        self.assertTrue(payload['wordsAvailable'])
+        take = payload['lines'][0]
+        self.assertTrue(take['audio'])
+        self.assertEqual(take['duration'], 1.5)
+        self.assertTrue(take['asr']['match'])
+        self.assertEqual(take['asr']['words'][0][0], 'First')
+        failed = payload['lines'][1]
+        self.assertEqual(failed['status'], 'failed')
+        self.assertEqual(failed['error'], 'provider failed')
+        self.assertFalse(failed['audio'])
+        path, size = api.open_narration_audio('film', source['lines'][0]['id'])
+        self.assertTrue(path.is_file())
+        self.assertGreater(size, 0)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.open_narration_audio('film', 'missing-line')
+        self.assertEqual(caught.exception.status, 404)
+
+
+class NarrationHttpTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.site = self.root / 'site'
+        self.site.mkdir()
+        (self.site / 'index.html').write_text('index', encoding='utf-8')
+        (self.site / '404.html').write_text('missing', encoding='utf-8')
+        self.uploads = self.root / 'videos'
+        self.project = self.uploads / 'film'
+        (self.project / 'assets').mkdir(parents=True)
+        self.script = self.root / 'tts_lines.py'
+        self.script.write_text('', encoding='utf-8')
+        self.commands = []
+
+        def factory(command, **kwargs):
+            self.commands.append((command, kwargs))
+            return _FakeNarrationProcess([
+                'l001\t1.000s\tgenerated\n',
+                'l002\t1.000s\tgenerated\n',
+            ])
+
+        self.api = composer_api.ComposerAPI(
+            repo_root=self.root,
+            upload_root=self.uploads,
+            token_provider=lambda: 'fake-token',
+            voice_cache_ttl=0,
+            narration_script=self.script,
+            process_factory=factory,
+            process_check=lambda pid: False,
+        )
+        self.source = self.api.save_narration_source({
+            'project': 'film',
+            'text': 'First sentence with enough words to stand alone.\n\n'
+                    'Second sentence with enough words to stand alone.',
+        })['source']
+        self.server = serve.make_server(port=0, directory=self.site, bind='127.0.0.1', api=self.api)
+        self.http_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.http_thread.start()
+        self.addCleanup(self.stop_http)
+        self.port = self.server.server_address[1]
+        self.origin = f'http://127.0.0.1:{self.port}'
+
+    def stop_http(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.http_thread.join(5)
+
+    def request(self, method, path, body=None, headers=None):
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        try:
+            request_headers = {'Host': f'127.0.0.1:{self.port}'}
+            request_headers.update(headers or {})
+            connection.request(method, path, body=body, headers=request_headers)
+            response = connection.getresponse()
+            data = response.read()
+            return response.status, {key.lower(): value for key, value in response.getheaders()}, data
+        finally:
+            connection.close()
+
+    def narration_payload(self):
+        return {
+            'project': 'film',
+            'sourceRevision': self.source['revision'],
+            'voice': {'id': 'clone_2698781', 'name': 'Aaron Ralby'},
+            'noAsr': True,
+            'confirm': {
+                'sentences': len(self.source['lines']),
+                'voiceId': 'clone_2698781',
+                'voiceName': 'Aaron Ralby',
+            },
+        }
+
+    def post_headers(self, token=True, origin=True, content_type='application/json'):
+        headers = {}
+        if origin:
+            headers['Origin'] = self.origin
+        if token:
+            headers['X-Composer-Token'] = self.api.session_token
+        if content_type is not None:
+            headers['Content-Type'] = content_type
+        return headers
+
+    def test_projects_and_narration_are_local_read_only_json(self):
+        status, headers, body = self.request('GET', '/api/composer/projects')
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            _json_body(body)['projects'],
+            [{'slug': 'film', 'sentences': len(self.source['lines']), 'sourceSaved': True}],
+        )
+        self.assertNotIn('access-control-allow-origin', headers)
+        status, headers, body = self.request('GET', '/api/composer/narration?project=film')
+        self.assertEqual(status, 200)
+        payload = _json_body(body)
+        self.assertEqual([line['id'] for line in payload['lines']], [line['id'] for line in self.source['lines']])
+        self.assertTrue(payload['source']['saved'])
+        self.assertEqual(payload['status']['status'], 'idle')
+        status, headers, body = self.request('GET', '/api/composer/narration/status?project=film')
+        self.assertEqual(status, 200)
+        self.assertEqual(_json_body(body)['status'], 'idle')
+        self.assertNotIn(b'fake-token', body)
+
+    def test_narration_start_keeps_token_origin_and_content_type_checks(self):
+        body = json.dumps(self.narration_payload()).encode('utf-8')
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration',
+            body=body,
+            headers=self.post_headers(token=False),
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration',
+            body=body,
+            headers=self.post_headers(origin=False),
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration',
+            body=body,
+            headers=self.post_headers(content_type='text/plain'),
+        )
+        self.assertEqual(status, 415)
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration',
+            body=b'not json',
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(self.commands, [])
+
+    def test_narration_start_returns_202_and_durable_status(self):
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration',
+            body=json.dumps(self.narration_payload()).encode('utf-8'),
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 202)
+        started = _json_body(data)
+        self.assertEqual(started['sentenceCount'], len(self.source['lines']))
+        self.assertNotIn(b'fake-token', data)
+        deadline = time.time() + 5
+        final = None
+        while time.time() < deadline:
+            status, headers, data = self.request('GET', '/api/composer/narration/status?project=film')
+            final = _json_body(data)
+            if final['status'] in ('completed', 'failed'):
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(final)
+        self.assertEqual(final['status'], 'completed')
+        self.assertFalse(final['cancellable'])
+        self.assertEqual(final['processed'], len(self.source['lines']))
+
+    def test_source_save_requires_token_and_writes_only_source(self):
+        body = json.dumps({'project': 'film', 'text': 'A new saved source with enough words to stand alone.'}).encode('utf-8')
+        status, headers, data = self.request(
+            'POST', '/api/composer/narration/source', body=body, headers=self.post_headers(token=False)
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST', '/api/composer/narration/source', body=body, headers=self.post_headers()
+        )
+        self.assertEqual(status, 200)
+        payload = _json_body(data)
+        self.assertTrue(payload['source']['saved'])
+        self.assertTrue((self.project / 'voice' / 'source.json').is_file())
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+
+    def test_stop_requires_token_and_a_running_job(self):
+        status, headers, data = self.request('GET', '/api/composer/narration/stop?project=film')
+        self.assertEqual(status, 404)
+        status, headers, data = self.request(
+            'POST', '/api/composer/narration/stop', body=json.dumps({'project': 'film'}).encode('utf-8'), headers=self.post_headers(token=False)
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST', '/api/composer/narration/stop', body=json.dumps({'project': 'film'}).encode('utf-8'), headers=self.post_headers()
+        )
+        self.assertEqual(status, 409)
+
+    def test_takes_and_audio_are_read_only_local_json(self):
+        out = self.project / 'voice' / 'out'
+        out.mkdir(parents=True, exist_ok=True)
+        line_id = self.source['lines'][0]['id']
+        (out / f'{line_id}.wav').write_bytes(b'RIFF' + b'\x00' * 60)
+        (out / 'dur.json').write_text(json.dumps({line_id: 0.75}), encoding='utf-8')
+        status, headers, data = self.request('GET', '/api/composer/narration/takes?project=film')
+        self.assertEqual(status, 200)
+        payload = _json_body(data)
+        self.assertTrue(payload['lines'][0]['audio'])
+        self.assertEqual(payload['lines'][0]['duration'], 0.75)
+        self.assertNotIn(b'fake-token', data)
+        status, headers, data = self.request(
+            'GET', f'/api/composer/narration/audio?project=film&id={urllib.parse.quote(line_id)}'
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['content-type'], 'audio/wav')
+        self.assertGreaterEqual(len(data), 64)
+        status, headers, data = self.request(
+            'GET',
+            f'/api/composer/narration/audio?project=film&id={urllib.parse.quote(line_id)}',
+            headers={'Range': 'bytes=0-9'},
+        )
+        self.assertEqual(status, 206)
+        self.assertEqual(len(data), 10)
+        status, headers, data = self.request('GET', '/api/composer/narration/audio?project=film&id=missing')
+        self.assertEqual(status, 404)
 
 
 class HttpServerTest(unittest.TestCase):

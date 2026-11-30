@@ -179,7 +179,6 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('<textarea id="topic" name="topic"', self.html)
         self.assertIn('<textarea id="instructions" name="instructions"', self.html)
         self.assertNotIn('<video', self.html)
-        self.assertNotIn('<audio', self.html)
         self.assertNotIn('<iframe', self.html)
         for src in re.findall(r'<script[^>]+src="([^"]+)"', self.html):
             self.assertTrue(src.startswith('../assets/'), src)
@@ -192,9 +191,61 @@ class ComposePageTest(unittest.TestCase):
     def test_page_states_its_scope_quietly(self):
         self.assertIn('Built locally.', self.html)
         self.assertIn('Prompt text only.', self.html)
-        self.assertIn('never calls a paid image or voice API', self.html)
-        self.assertIn('live voices and uploads need the local launcher', self.html)
+        self.assertIn('Local narration runs only through the local launcher', self.html)
+        self.assertIn('explicit paid line and voice confirmation', self.html)
+        self.assertIn('never receives the AI33 token', self.html)
+        self.assertIn('Sinhala translation is deferred', self.html)
         self.assertEqual(self.html.count('<h1'), 1)
+
+    def test_local_narration_panel_has_explicit_paid_confirmation(self):
+        for needle in (
+            'id="narration-panel"',
+            'id="narration-project"',
+            'id="narration-voice"',
+            'class="cp-narration-setup"',
+            'class="cp-narration-setup-main"',
+            'class="cp-narration-controls"',
+            '>Recording<',
+            'id="narration-source"',
+            'id="narration-save"',
+            'id="narration-source-status"',
+            'id="narration-source-meta"',
+            'id="narration-source-warning"',
+            'id="narration-segments-details"',
+            'id="narration-lines"',
+            'id="narration-refresh"',
+            'id="narration-count"',
+            'id="narration-no-asr"',
+            'id="narration-warning"',
+            'id="narration-paid"',
+            'id="narration-paid-count"',
+            'id="narration-paid-noun"',
+            'id="narration-paid-voice"',
+            'id="narration-confirm"',
+            'id="narration-submit"',
+            'id="narration-stop"',
+            'id="narration-retry"',
+            'id="narration-status"',
+            'id="narration-progress"',
+            'id="narration-log"',
+            'id="narration-review"',
+            'id="narration-audio"',
+            'id="narration-takes"',
+            'id="narration-takes-refresh"',
+        ):
+            self.assertIn(needle, self.html)
+        self.assertIn('I approve', self.html)
+        self.assertIn('paid AI33 line <span id="narration-paid-noun">requests</span> with', self.html)
+        self.assertIn('Stop finishes the current line', self.html)
+        self.assertIn('This page never receives the AI33 token', self.html)
+        self.assertIn('Skip the local Whisper transcript and word timing', self.html)
+        self.assertIn('--no-asr', self.html)
+        self.assertIn('id="narration-confirm" type="checkbox"', self.html)
+        self.assertIn('<audio class="cp-narration-audio" id="narration-audio" controls preload="metadata"', self.html)
+        self.assertIn('id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden', self.html)
+        self.assertIn('placeholder="Paste or write the English narration script.', self.html)
+        self.assertIn('Sinhala translation is not implemented here', self.html)
+        self.assertNotIn('<video', self.html)
 
     def test_no_paid_provider_hosts_or_generation_endpoints(self):
         for needle in ('api.a6api', 'media.a6api', 'api.ai33', 'images/generations', 'text-to-speech'):

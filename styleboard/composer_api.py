@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import http.client
 import importlib.util
 import ipaddress
@@ -8,6 +9,8 @@ import os
 import re
 import secrets
 import stat
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -16,6 +19,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, BinaryIO
+
+import narration_source
 
 AI33_BASE_URL = "https://api.ai33.pro"
 AI33_VOICES_PATH = "/v3/voices"
@@ -68,11 +73,62 @@ IMAGE_MODELS = (
     ("gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst"),
 )
 
+DEFAULT_VOICE_NAME = "Aaron Ralby"
+DEFAULT_VOICE_ID = "clone_2698781"
+NARRATION_SCRIPT = (
+    Path(".kilo") / "skills" / "video-production" / "scripts" / "tts_lines.py"
+)
+NARRATION_VOICE_DIR = "voice"
+NARRATION_OUT_DIR = "out"
+NARRATION_SOURCE_NAME = "source.json"
+NARRATION_LINES_NAME = "composer-lines.json"
+NARRATION_SEED_NAME = "lines.json"
+NARRATION_STATUS_NAME = ".composer-job.json"
+NARRATION_STOP_NAME = ".narration-stop"
+NARRATION_MAX_LINES = 500
+NARRATION_MAX_TEXT_CHARS = 4000
+NARRATION_MAX_TOTAL_CHARS = 200000
+NARRATION_BODY_LIMIT = 2 * 1024 * 1024
+NARRATION_AUDIO_LIMIT = 64 * 1024 * 1024
+NARRATION_LOG_LINES = 30
+NARRATION_THROTTLE_SECONDS = 1.0
+NARRATION_WRAPPER_ATTEMPTS = 2
+NARRATION_RETRY_DELAY = 2.0
+NARRATION_LINE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NARRATION_PROGRESS_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9._-]*)\t([0-9]+(?:\.[0-9]+)?)s\t"
+    r"(generated|cached|reused|failed)(?:\tASR\s+(\S+))?.*$"
+)
+NARRATION_LINE_ERROR_RE = re.compile(
+    r"^\s+([A-Za-z0-9][A-Za-z0-9._-]*)\s+\|\s+(.*)$"
+)
+NARRATION_STOPPED_RE = re.compile(r"^stopped\t([0-9]+)\t([0-9]+)$")
+NARRATION_STATUSES = frozenset(
+    {
+        "idle",
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "stopped",
+        "interrupted",
+        "orphaned",
+        "unknown",
+    }
+)
+
 _ENV_LOCK = threading.Lock()
 _ENV_LOADED = set()
 
 
 class AttachmentError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+class NarrationError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.message = message
@@ -92,6 +148,30 @@ _OPENER = urllib.request.build_opener(_NoRedirect())
 
 
 _SKILL_MARKER = Path(".kilo") / "skills" / "video-production" / "scripts" / "env_loader.py"
+WORKSPACE_ROOT_ENV = "LEMO_WORKSPACE_ROOT"
+
+
+class WorkspaceRootError(RuntimeError):
+    pass
+
+
+def _workspace_root_from_env() -> Path | None:
+    value = (os.environ.get(WORKSPACE_ROOT_ENV) or "").strip()
+    if not value:
+        return None
+    message = f"{WORKSPACE_ROOT_ENV} must point to an existing workspace folder"
+    try:
+        candidate = Path(value).expanduser()
+        if not candidate.is_dir():
+            raise WorkspaceRootError(message)
+        resolved = candidate.resolve(strict=True)
+    except WorkspaceRootError:
+        raise
+    except (OSError, RuntimeError, ValueError):
+        raise WorkspaceRootError(message) from None
+    if not resolved.is_dir():
+        raise WorkspaceRootError(message)
+    return resolved
 
 
 def _start_folder(start: Path | str | None) -> Path:
@@ -101,18 +181,26 @@ def _start_folder(start: Path | str | None) -> Path:
     return candidate if candidate.is_dir() else candidate.parent
 
 
-def find_repo_root(start: Path | str | None = None) -> Path:
-    here = _start_folder(start)
-    folders = (here, *here.parents)
-    for folder in folders:
-        if (folder / _SKILL_MARKER).is_file():
-            return folder
+def _marker_root(here: Path) -> Path | None:
+    for folder in (here, *here.parents):
+        try:
+            if (folder / _SKILL_MARKER).is_file():
+                return folder
+        except OSError:
+            continue
+    return None
 
+
+def _fallback_root(here: Path) -> Path:
+    folders = (here, *here.parents)
     git_root: Path | None = None
     for folder in folders:
-        has_git = (folder / ".git").exists()
-        has_modules = (folder / "modules").is_dir()
-        has_kilo = (folder / ".kilo").is_dir()
+        try:
+            has_git = (folder / ".git").exists()
+            has_modules = (folder / "modules").is_dir()
+            has_kilo = (folder / ".kilo").is_dir()
+        except OSError:
+            continue
         if has_git and git_root is None:
             git_root = folder
         if (has_git and has_modules) or (has_kilo and (has_git or has_modules)):
@@ -120,9 +208,24 @@ def find_repo_root(start: Path | str | None = None) -> Path:
     if git_root is not None:
         return git_root
     for folder in folders:
-        if (folder / "modules").is_dir():
-            return folder
+        try:
+            if (folder / "modules").is_dir():
+                return folder
+        except OSError:
+            continue
     return here.parent if here.name.lower() == "styleboard" else here
+
+
+def find_repo_root(start: Path | str | None = None) -> Path:
+    explicit = _workspace_root_from_env()
+    if explicit is not None:
+        return explicit
+
+    here = _start_folder(start)
+    found = _marker_root(here)
+    if found is not None:
+        return found
+    return _fallback_root(here)
 
 
 def _load_root_env(root: Path) -> None:
@@ -227,6 +330,344 @@ def parse_attachment_query(query: str) -> tuple[str, str]:
         return found[0]
 
     return one("project"), one("filename")
+
+
+def parse_narration_project_query(query: str) -> str:
+    try:
+        values = urllib.parse.parse_qs(
+            query,
+            keep_blank_values=True,
+            strict_parsing=False,
+            encoding="utf-8",
+            errors="strict",
+            max_num_fields=4,
+        )
+    except (ValueError, UnicodeError):
+        raise NarrationError("request parameters are invalid") from None
+    found = values.get("project")
+    if not found or len(found) != 1 or not found[0]:
+        raise NarrationError("request parameters are invalid")
+    return found[0]
+
+
+def parse_narration_audio_query(query: str) -> tuple[str, str]:
+    try:
+        values = urllib.parse.parse_qs(
+            query,
+            keep_blank_values=True,
+            strict_parsing=False,
+            encoding="utf-8",
+            errors="strict",
+            max_num_fields=6,
+        )
+    except (ValueError, UnicodeError):
+        raise NarrationError("request parameters are invalid") from None
+    project = values.get("project")
+    line_id = values.get("id")
+    if (
+        not project
+        or len(project) != 1
+        or not project[0]
+        or not line_id
+        or len(line_id) != 1
+        or not line_id[0]
+    ):
+        raise NarrationError("request parameters are invalid")
+    return project[0], line_id[0]
+
+
+def narration_now() -> str:
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _normalize_narration_text(value: Any) -> str:
+    if not isinstance(value, str):
+        raise NarrationError("each sentence needs text")
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise NarrationError("each sentence needs text")
+    if len(text) > NARRATION_MAX_TEXT_CHARS:
+        raise NarrationError(
+            f"each sentence must be {NARRATION_MAX_TEXT_CHARS} characters or fewer"
+        )
+    for char in text:
+        if char in "\n\t":
+            continue
+        if unicodedata.category(char) in ("Cc", "Cs") or char in _BIDI_CONTROLS:
+            raise NarrationError("sentence text contains unsupported characters")
+    return text
+
+
+def _safe_narration_line_id(value: Any) -> str:
+    line_id = str(value or "").strip()
+    if (
+        not NARRATION_LINE_ID_RE.fullmatch(line_id)
+        or line_id.endswith(".")
+        or _windows_reserved(line_id)
+    ):
+        raise NarrationError(
+            "each sentence id must be a safe file name (letters, digits, dot, dash, underscore)"
+        )
+    return line_id
+
+
+def normalize_narration_lines(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise NarrationError("narration lines must be a list")
+    if not value:
+        raise NarrationError("add at least one sentence")
+    if len(value) > NARRATION_MAX_LINES:
+        raise NarrationError(f"a job may contain at most {NARRATION_MAX_LINES} sentences")
+    lines: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    total = 0
+    for item in value:
+        if not isinstance(item, dict):
+            raise NarrationError("each narration line must be an object")
+        line_id = _safe_narration_line_id(item.get("id"))
+        if line_id in seen:
+            raise NarrationError(f"duplicate sentence id: {line_id}")
+        text = _normalize_narration_text(item.get("text"))
+        total += len(text)
+        if total > NARRATION_MAX_TOTAL_CHARS:
+            raise NarrationError("the narration text is too long for one job")
+        line: dict[str, Any] = {"id": line_id, "text": text}
+        speed = item.get("speed")
+        if speed is not None:
+            if isinstance(speed, bool):
+                raise NarrationError(f"sentence {line_id} has a non-numeric speed")
+            try:
+                speed = float(speed)
+            except (TypeError, ValueError):
+                raise NarrationError(f"sentence {line_id} has a non-numeric speed") from None
+            if not 0.5 <= speed <= 1.5:
+                raise NarrationError(f"sentence {line_id} speed must be between 0.5 and 1.5")
+            line["speed"] = speed
+        lines.append(line)
+        seen.add(line_id)
+    return lines
+
+
+def normalize_narration_voice(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise NarrationError("choose a voice for the narration job")
+    voice_id = str(value.get("id") or "").strip()
+    voice_name = str(value.get("name") or "").strip()
+    if not voice_id or not voice_name:
+        raise NarrationError("choose a voice for the narration job")
+    if not VOICE_ID_RE.fullmatch(voice_id):
+        raise NarrationError("the selected voice id is invalid")
+    if len(voice_name) > 300 or not _safe_voice_text(voice_name):
+        raise NarrationError("the selected voice name is invalid")
+    if voice_name.casefold() == DEFAULT_VOICE_NAME.casefold():
+        return {"id": DEFAULT_VOICE_ID, "name": DEFAULT_VOICE_NAME}
+    if voice_id == DEFAULT_VOICE_ID:
+        raise NarrationError("the default voice id must use its exact name")
+    return {"id": voice_id, "name": voice_name}
+
+
+def normalize_narration_confirmation(
+    value: Any, lines: list[dict[str, Any]], voice: dict[str, str]
+) -> None:
+    if not isinstance(value, dict):
+        raise NarrationError("explicit paid confirmation is required")
+    sentences = value.get("sentences")
+    if isinstance(sentences, bool) or not isinstance(sentences, int):
+        raise NarrationError("explicit paid confirmation is required")
+    if sentences != len(lines):
+        raise NarrationError("the paid confirmation line count does not match")
+    if str(value.get("voiceId") or "").strip() != voice["id"]:
+        raise NarrationError("the paid confirmation voice id does not match")
+    if str(value.get("voiceName") or "").strip() != voice["name"]:
+        raise NarrationError("the paid confirmation voice name does not match")
+
+
+def normalize_narration_ids(value: Any, label: str) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise NarrationError(f"{label} must be a list of line ids")
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        line_id = _safe_narration_line_id(item)
+        if line_id in seen:
+            continue
+        seen.add(line_id)
+        ids.append(line_id)
+    if not ids:
+        raise NarrationError(f"select at least one line for {label}")
+    return ids
+
+
+def public_narration_source(
+    source: dict[str, Any],
+    *,
+    saved: bool,
+    updated_at: str | None = None,
+) -> dict[str, Any]:
+    payload = {
+        "schema": source["schema"],
+        "segmentation": source["segmentation"],
+        "language": source["language"],
+        "text": source["text"],
+        "lines": [dict(line) for line in source["lines"]],
+        "wordCount": source["wordCount"],
+        "charCount": source["charCount"],
+        "revision": source["revision"],
+        "saved": saved,
+    }
+    if updated_at:
+        payload["updatedAt"] = updated_at
+    return payload
+
+
+def _write_json_atomic(path: Path, payload: Any) -> None:
+    text = json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".part")
+    try:
+        with open(temporary, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(3):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.02)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def process_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if value <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, value)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return exit_code.value == 259
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(value, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+class _NarrationJob:
+    def __init__(
+        self,
+        *,
+        job_id: str,
+        project: str,
+        voice: dict[str, str],
+        sentence_count: int,
+        total_lines: int,
+        no_asr: bool,
+        out_dir: Path,
+        source_revision: str,
+        only_ids: list[str] | None,
+        retry_ids: list[str] | None,
+        stop_file: Path,
+    ):
+        self.job_id = job_id
+        self.project = project
+        self.voice = dict(voice)
+        self.sentence_count = sentence_count
+        self.total_lines = total_lines
+        self.no_asr = bool(no_asr)
+        self.out_dir = out_dir
+        self.source_revision = source_revision
+        self.only_ids = list(only_ids or [])
+        self.retry_ids = list(retry_ids or [])
+        self.stop_file = stop_file
+        self.status = "queued"
+        self.processed = 0
+        self.results: list[dict[str, Any]] = []
+        self.log_tail: list[str] = []
+        self.error: str | None = None
+        self.started_at = narration_now()
+        self.updated_at = self.started_at
+        self.finished_at: str | None = None
+        self.exit_code: int | None = None
+        self.process: Any = None
+        self.pid: int | None = None
+        self.thread: threading.Thread | None = None
+        self.finalized = False
+        self.stop_requested = False
+        self.stopped = False
+        self.failed_lines = 0
+
+    def state(self) -> dict[str, Any]:
+        complete = (
+            bool(self.sentence_count)
+            and self.processed >= self.sentence_count
+            and self.failed_lines == 0
+            and not self.stopped
+        )
+        mode = "retry" if self.only_ids else "full"
+        return {
+            "schema": 1,
+            "jobId": self.job_id,
+            "project": self.project,
+            "status": self.status,
+            "mode": mode,
+            "voice": dict(self.voice),
+            "sentenceCount": self.sentence_count,
+            "totalLines": self.total_lines,
+            "onlyCount": len(self.only_ids),
+            "retryCount": len(self.retry_ids),
+            "processed": self.processed,
+            "failed": self.failed_lines,
+            "complete": complete,
+            "noAsr": self.no_asr,
+            "sourceRevision": self.source_revision,
+            "stopRequested": self.stop_requested,
+            "startedAt": self.started_at,
+            "updatedAt": self.updated_at,
+            "finishedAt": self.finished_at,
+            "pid": self.pid,
+            "exitCode": self.exit_code,
+            "error": self.error,
+            "results": [dict(result) for result in self.results],
+            "logTail": list(self.log_tail),
+            "cancellable": self.status in {"queued", "running", "orphaned"},
+            "linesFile": f"{NARRATION_VOICE_DIR}/{NARRATION_LINES_NAME}",
+            "sourceFile": f"{NARRATION_VOICE_DIR}/{NARRATION_SOURCE_NAME}",
+            "outDir": f"{NARRATION_VOICE_DIR}/{NARRATION_OUT_DIR}",
+        }
 
 
 def _request_json(url: str, token: str, timeout: float) -> dict[str, Any]:
@@ -506,6 +947,10 @@ class ComposerAPI:
         max_upload_bytes: int = UPLOAD_LIMIT,
         voice_timeout: float = VOICE_REQUEST_TIMEOUT,
         voice_page_limit: int = VOICE_PAGE_LIMIT,
+        narration_script: Path | str | None = None,
+        narration_python: str | None = None,
+        process_factory: Callable[..., Any] | None = None,
+        process_check: Callable[[Any], bool] | None = None,
     ):
         self.repo_root = Path(repo_root).expanduser().resolve() if repo_root is not None else find_repo_root()
         root = upload_root if upload_root is not None else self.repo_root / "videos"
@@ -521,6 +966,14 @@ class ComposerAPI:
         self._cache_lock = threading.Lock()
         self._cached_voices: list[dict[str, str]] | None = None
         self._cache_expires = 0.0
+        script = Path(narration_script) if narration_script is not None else self.repo_root / NARRATION_SCRIPT
+        self.narration_script = script if script.is_absolute() else self.repo_root / script
+        self.narration_python = narration_python or sys.executable
+        self._process_factory = process_factory or subprocess.Popen
+        self._process_check = process_check or process_alive
+        self._job_lock = threading.Lock()
+        self._status_lock = threading.Lock()
+        self._active_job: _NarrationJob | None = None
 
     @property
     def session_token(self) -> str:
@@ -713,3 +1166,989 @@ class ComposerAPI:
             "size": length,
             "project": project,
         }
+
+    def _narration_project_dir(self, project: Any) -> Path:
+        try:
+            slug = validate_project(project)
+        except AttachmentError as error:
+            raise NarrationError(error.message, error.status) from None
+        try:
+            root = self._prepare_root()
+        except AttachmentError as error:
+            raise NarrationError(error.message, error.status) from None
+        path = root / slug
+        if not os.path.lexists(path) or _is_link(path) or not path.is_dir():
+            raise NarrationError("video project was not found", 404)
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            raise NarrationError("video project is unavailable", 500) from None
+        if _norm(real.parent) != _norm(root):
+            raise NarrationError("video project is unavailable", 500)
+        return real
+
+    def _narration_subdir(self, parent: Path, name: str) -> Path:
+        try:
+            return self._prepare_subdir(parent, name)
+        except AttachmentError as error:
+            raise NarrationError(error.message, error.status) from None
+
+    def _voice_dir(self, project_dir: Path, *, create: bool) -> Path | None:
+        path = project_dir / NARRATION_VOICE_DIR
+        if not os.path.lexists(path):
+            if not create:
+                return None
+            return self._narration_subdir(project_dir, NARRATION_VOICE_DIR)
+        if _is_link(path) or not path.is_dir():
+            raise NarrationError("narration directory is unavailable", 500)
+        return path
+
+    def _source_path(self, voice_dir: Path) -> Path:
+        return voice_dir / NARRATION_SOURCE_NAME
+
+    def _read_saved_source(self, project_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
+        voice_dir = self._voice_dir(project_dir, create=False)
+        if voice_dir is None:
+            return None, None
+        path = self._source_path(voice_dir)
+        if not os.path.lexists(path):
+            return None, None
+        if _is_link(path) or not path.is_file():
+            raise NarrationError("saved narration source is unavailable", 500)
+        try:
+            if path.stat().st_size > NARRATION_BODY_LIMIT:
+                raise NarrationError("saved narration source is too large", 500)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            raise NarrationError("saved narration source is not valid", 500) from None
+        try:
+            source = narration_source.canonical_source(payload)
+        except narration_source.SourceError as error:
+            raise NarrationError(f"saved narration source is not valid: {error}", 500) from None
+        updated_at = payload.get("updatedAt") if isinstance(payload, dict) else None
+        if not isinstance(updated_at, str) or len(updated_at) > 64:
+            updated_at = None
+        return source, updated_at
+
+    def _legacy_source(self, project_dir: Path) -> dict[str, Any] | None:
+        lines, _ = self._read_narration_lines(project_dir)
+        if not lines:
+            return None
+        text = " ".join(str(line["text"]) for line in lines)
+        try:
+            return narration_source.build_narration_source(text, previous=lines)
+        except narration_source.SourceError as error:
+            raise NarrationError(f"saved narration lines are not valid: {error}", 500) from None
+
+    def _project_source(
+        self, project_dir: Path
+    ) -> tuple[dict[str, Any] | None, bool, str | None]:
+        source, updated_at = self._read_saved_source(project_dir)
+        if source is not None:
+            return source, True, updated_at
+        source = self._legacy_source(project_dir)
+        return source, False, None
+
+    def save_narration_source(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise NarrationError("the narration source request must be an object")
+        project = payload.get("project")
+        project_dir = self._narration_project_dir(project)
+        try:
+            saved, _ = self._read_saved_source(project_dir)
+        except NarrationError:
+            saved = None
+        previous = saved["lines"] if saved is not None else None
+        if previous is None:
+            try:
+                legacy = self._legacy_source(project_dir)
+            except NarrationError:
+                legacy = None
+            previous = legacy["lines"] if legacy is not None else None
+        try:
+            source = narration_source.build_narration_source(
+                payload.get("text"), previous=previous
+            )
+        except narration_source.SourceError as error:
+            raise NarrationError(str(error)) from None
+        voice_dir = self._voice_dir(project_dir, create=True)
+        if voice_dir is None:
+            raise NarrationError("narration directory is unavailable", 500)
+        path = self._source_path(voice_dir)
+        if os.path.lexists(path) and (_is_link(path) or not path.is_file()):
+            raise NarrationError("saved narration source is unavailable", 500)
+        updated_at = narration_now()
+        record = dict(source)
+        record["updatedAt"] = updated_at
+        try:
+            _write_json_atomic(path, record)
+        except OSError:
+            raise NarrationError("could not save the narration source", 500) from None
+        return {
+            "project": project_dir.name,
+            "source": public_narration_source(source, saved=True, updated_at=updated_at),
+        }
+
+    def _read_narration_lines(self, project_dir: Path) -> tuple[list[dict[str, Any]], str | None]:
+        voice_dir = project_dir / NARRATION_VOICE_DIR
+        if not os.path.lexists(voice_dir):
+            return [], None
+        if _is_link(voice_dir) or not voice_dir.is_dir():
+            raise NarrationError("narration directory is unavailable", 500)
+        for name, source in (
+            (NARRATION_LINES_NAME, "composer-lines"),
+            (NARRATION_SEED_NAME, "lines"),
+        ):
+            path = voice_dir / name
+            if not os.path.lexists(path):
+                continue
+            if _is_link(path) or not path.is_file():
+                raise NarrationError("narration lines are unavailable", 500)
+            try:
+                if path.stat().st_size > NARRATION_BODY_LIMIT:
+                    raise NarrationError("saved narration lines are too large", 500)
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                raise NarrationError("saved narration lines are not valid", 500) from None
+            if not isinstance(payload, list):
+                raise NarrationError("saved narration lines are not valid", 500)
+            if len(payload) > NARRATION_MAX_LINES:
+                raise NarrationError("saved narration has too many sentences", 500)
+            lines: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    line_id = _safe_narration_line_id(item.get("id"))
+                except NarrationError:
+                    continue
+                text = item.get("text")
+                if not isinstance(text, str) or not text.strip() or line_id in seen:
+                    continue
+                if len(text) > NARRATION_MAX_TEXT_CHARS:
+                    continue
+                line: dict[str, Any] = {"id": line_id, "text": text.strip()}
+                speed = item.get("speed")
+                if speed is not None and not isinstance(speed, bool):
+                    try:
+                        speed = float(speed)
+                    except (TypeError, ValueError):
+                        speed = None
+                    if speed is not None and 0.5 <= speed <= 1.5:
+                        line["speed"] = speed
+                lines.append(line)
+                seen.add(line_id)
+            return lines, source
+        return [], None
+
+    def _peek_narration_count(self, project_dir: Path) -> tuple[int | None, bool]:
+        try:
+            source, saved, _ = self._project_source(project_dir)
+        except NarrationError:
+            return None, False
+        if source is None:
+            return None, False
+        return len(source["lines"]), saved
+
+    def list_projects(self) -> dict[str, Any]:
+        try:
+            root = self._prepare_root()
+        except AttachmentError as error:
+            raise NarrationError(error.message, error.status) from None
+        projects: list[dict[str, Any]] = []
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            raise NarrationError("video projects are unavailable", 500) from None
+        for entry in entries:
+            try:
+                name = entry.name
+                validate_project(name)
+                if _is_link(Path(entry.path)) or not entry.is_dir(follow_symlinks=False):
+                    continue
+            except (AttachmentError, OSError):
+                continue
+            project_dir = Path(entry.path)
+            sentences, source_saved = self._peek_narration_count(project_dir)
+            projects.append(
+                {
+                    "slug": name,
+                    "sentences": sentences,
+                    "sourceSaved": source_saved,
+                }
+            )
+        projects.sort(key=lambda item: item["slug"])
+        return {
+            "projects": projects,
+            "defaultVoice": {"id": DEFAULT_VOICE_ID, "name": DEFAULT_VOICE_NAME},
+        }
+
+    def narration_payload(self, project: Any) -> dict[str, Any]:
+        project_dir = self._narration_project_dir(project)
+        slug = project_dir.name
+        source, saved, updated_at = self._project_source(project_dir)
+        return {
+            "project": slug,
+            "lines": [dict(line) for line in source["lines"]] if source else [],
+            "source": (
+                public_narration_source(source, saved=saved, updated_at=updated_at)
+                if source
+                else None
+            ),
+            "maxLines": NARRATION_MAX_LINES,
+            "defaultVoice": {"id": DEFAULT_VOICE_ID, "name": DEFAULT_VOICE_NAME},
+            "status": self._narration_status_for(slug, project_dir),
+        }
+
+    def narration_status(self, project: Any) -> dict[str, Any]:
+        project_dir = self._narration_project_dir(project)
+        return self._narration_status_for(project_dir.name, project_dir)
+
+    def _read_json_map(
+        self, path: Path, *, limit: int, label: str
+    ) -> dict[str, Any]:
+        if not os.path.lexists(path):
+            return {}
+        if _is_link(path) or not path.is_file():
+            raise NarrationError(f"{label} is unavailable", 500)
+        try:
+            if path.stat().st_size > limit:
+                raise NarrationError(f"{label} is too large", 500)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    def _read_take_status(self, out_dir: Path, line_id: str) -> dict[str, Any]:
+        path = out_dir / ".narration-status" / f"{line_id}.json"
+        if not os.path.lexists(path):
+            return {}
+        if _is_link(path) or not path.is_file():
+            return {}
+        try:
+            if path.stat().st_size > NARRATION_BODY_LIMIT:
+                return {}
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            return {}
+        if not isinstance(payload, dict) or payload.get("line_id") != line_id:
+            return {}
+        return payload
+
+    def _safe_words(self, value: Any, remaining: int) -> tuple[list[list[Any]], bool]:
+        if not isinstance(value, list):
+            return [], False
+        words: list[list[Any]] = []
+        for item in value[: min(remaining, 1200)]:
+            if not isinstance(item, list) or len(item) < 3:
+                continue
+            text = item[0]
+            if not isinstance(text, str) or not text.strip():
+                continue
+            start = item[1]
+            end = item[2]
+            if (
+                isinstance(start, bool)
+                or isinstance(end, bool)
+                or not isinstance(start, (int, float))
+                or not isinstance(end, (int, float))
+            ):
+                continue
+            words.append([text.strip()[:200], round(float(start), 3), round(float(end), 3)])
+        return words, len(value) > len(words)
+
+    def narration_takes(self, project: Any) -> dict[str, Any]:
+        project_dir = self._narration_project_dir(project)
+        source, saved, updated_at = self._project_source(project_dir)
+        if source is None:
+            return {
+                "project": project_dir.name,
+                "source": None,
+                "lines": [],
+                "wordsAvailable": False,
+            }
+        voice_dir = self._voice_dir(project_dir, create=False)
+        out_dir = voice_dir / NARRATION_OUT_DIR if voice_dir is not None else None
+        out_exists = bool(
+            out_dir is not None
+            and os.path.lexists(out_dir)
+            and not _is_link(out_dir)
+            and out_dir.is_dir()
+        )
+        durations = (
+            self._read_json_map(
+                out_dir / "dur.json", limit=NARRATION_BODY_LIMIT, label="narration durations"
+            )
+            if out_exists
+            else {}
+        )
+        words_map = (
+            self._read_json_map(
+                out_dir / "words.json",
+                limit=NARRATION_BODY_LIMIT * 4,
+                label="narration words",
+            )
+            if out_exists
+            else {}
+        )
+        result_lines: list[dict[str, Any]] = []
+        words_total = 0
+        words_truncated = False
+        for line in source["lines"]:
+            line_id = line["id"]
+            status = self._read_take_status(out_dir, line_id) if out_exists else {}
+            wav = status.get("wav") if isinstance(status.get("wav"), dict) else {}
+            duration = wav.get("duration")
+            if not isinstance(duration, (int, float)) or isinstance(duration, bool):
+                duration = durations.get(line_id)
+            if not isinstance(duration, (int, float)) or isinstance(duration, bool):
+                duration = None
+            audio = False
+            if out_exists:
+                path = out_dir / f"{line_id}.wav"
+                if os.path.lexists(path) and not _is_link(path) and path.is_file():
+                    try:
+                        audio = 0 < path.stat().st_size <= NARRATION_AUDIO_LIMIT
+                    except OSError:
+                        audio = False
+            asr_record = status.get("asr") if isinstance(status.get("asr"), dict) else {}
+            raw_words = asr_record.get("words")
+            if not isinstance(raw_words, list):
+                raw_words = words_map.get(line_id)
+            remaining = max(0, 60000 - words_total)
+            words, cut = self._safe_words(raw_words, remaining)
+            words_total += len(words)
+            words_truncated = words_truncated or cut
+            transcript = asr_record.get("transcript")
+            if not isinstance(transcript, str):
+                transcript = " ".join(word[0] for word in words).strip()
+            asr = None
+            if asr_record or words:
+                asr = {
+                    "status": str(asr_record.get("status") or ("done" if words else ""))[:32]
+                    or None,
+                    "transcript": transcript[:12000],
+                    "words": words,
+                    "match": asr_record.get("match")
+                    if isinstance(asr_record.get("match"), bool)
+                    else None,
+                    "why": str(asr_record.get("why") or "")[:500] or None,
+                    "error": str(asr_record.get("error") or "")[:500] or None,
+                    "language": str(asr_record.get("language") or "")[:32] or None,
+                }
+            result_lines.append(
+                {
+                    "id": line_id,
+                    "text": line["text"],
+                    "duration": round(float(duration), 3)
+                    if isinstance(duration, (int, float))
+                    and not isinstance(duration, bool)
+                    else None,
+                    "audio": audio,
+                    "status": str(status.get("status") or "")[:32] or None,
+                    "error": str(status.get("error") or "")[:500] or None,
+                    "asr": asr,
+                }
+            )
+        return {
+            "project": project_dir.name,
+            "source": public_narration_source(source, saved=saved, updated_at=updated_at),
+            "lines": result_lines,
+            "wordsAvailable": bool(words_total),
+            "wordsTruncated": words_truncated,
+        }
+
+    def open_narration_audio(self, project: Any, line_id: Any) -> tuple[Path, int]:
+        try:
+            safe_id = _safe_narration_line_id(line_id)
+        except NarrationError:
+            raise NarrationError("narration line was not found", 404) from None
+        project_dir = self._narration_project_dir(project)
+        source, _, _ = self._project_source(project_dir)
+        if source is None or safe_id not in {line["id"] for line in source["lines"]}:
+            raise NarrationError("narration line was not found", 404)
+        voice_dir = self._voice_dir(project_dir, create=False)
+        if voice_dir is None:
+            raise NarrationError("narration audio was not found", 404)
+        out_dir = voice_dir / NARRATION_OUT_DIR
+        if not os.path.lexists(out_dir) or _is_link(out_dir) or not out_dir.is_dir():
+            raise NarrationError("narration audio was not found", 404)
+        path = out_dir / f"{safe_id}.wav"
+        if not os.path.lexists(path) or _is_link(path) or not path.is_file():
+            raise NarrationError("narration audio was not found", 404)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            raise NarrationError("narration audio was not found", 404) from None
+        if size <= 0 or size > NARRATION_AUDIO_LIMIT:
+            raise NarrationError("narration audio is unavailable", 500)
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            raise NarrationError("narration audio was not found", 404) from None
+        if _norm(real.parent) != _norm(out_dir.resolve()):
+            raise NarrationError("narration audio is unavailable", 500)
+        return real, size
+
+    def _status_file(self, project_dir: Path) -> Path:
+        voice_dir = project_dir / NARRATION_VOICE_DIR
+        out_dir = voice_dir / NARRATION_OUT_DIR
+        return out_dir / NARRATION_STATUS_NAME
+
+    def _idle_job_state(self, project: str) -> dict[str, Any]:
+        return {
+            "schema": 1,
+            "jobId": "",
+            "project": project,
+            "status": "idle",
+            "mode": "full",
+            "voice": {"id": "", "name": ""},
+            "sentenceCount": 0,
+            "totalLines": 0,
+            "onlyCount": 0,
+            "retryCount": 0,
+            "processed": 0,
+            "failed": 0,
+            "complete": False,
+            "noAsr": False,
+            "sourceRevision": "",
+            "stopRequested": False,
+            "startedAt": None,
+            "updatedAt": None,
+            "finishedAt": None,
+            "pid": None,
+            "exitCode": None,
+            "error": None,
+            "results": [],
+            "logTail": [],
+            "cancellable": False,
+            "linesFile": f"{NARRATION_VOICE_DIR}/{NARRATION_LINES_NAME}",
+            "sourceFile": f"{NARRATION_VOICE_DIR}/{NARRATION_SOURCE_NAME}",
+            "outDir": f"{NARRATION_VOICE_DIR}/{NARRATION_OUT_DIR}",
+        }
+
+    def _public_job_state(self, value: dict[str, Any], project: str) -> dict[str, Any]:
+        state = self._idle_job_state(project)
+        status = str(value.get("status") or "unknown")
+        state["status"] = status if status in NARRATION_STATUSES else "unknown"
+        state["jobId"] = str(value.get("jobId") or "")[:80]
+        voice = value.get("voice")
+        if isinstance(voice, dict):
+            state["voice"] = {
+                "id": str(voice.get("id") or "")[:200],
+                "name": str(voice.get("name") or "")[:300],
+            }
+        for key in (
+            "sentenceCount",
+            "totalLines",
+            "onlyCount",
+            "retryCount",
+            "processed",
+            "failed",
+            "pid",
+            "exitCode",
+        ):
+            number = value.get(key)
+            if isinstance(number, int) and not isinstance(number, bool):
+                state[key] = number
+        mode = str(value.get("mode") or "")
+        state["mode"] = mode if mode in {"full", "retry"} else "full"
+        state["complete"] = value.get("complete") is True
+        state["noAsr"] = value.get("noAsr") is True
+        state["stopRequested"] = value.get("stopRequested") is True
+        state["cancellable"] = (
+            value.get("cancellable") is True
+            and state["status"] in {"queued", "running", "orphaned"}
+            and bool(state.get("pid"))
+        )
+        revision = value.get("sourceRevision")
+        if isinstance(revision, str) and len(revision) <= 128:
+            state["sourceRevision"] = revision
+        for key in ("startedAt", "updatedAt", "finishedAt"):
+            timestamp = value.get(key)
+            if isinstance(timestamp, str) and len(timestamp) <= 64:
+                state[key] = timestamp
+        error = value.get("error")
+        if isinstance(error, str):
+            state["error"] = self._scrub_narration_text(error)[:1500]
+        results = value.get("results")
+        if isinstance(results, list):
+            public_results: list[dict[str, Any]] = []
+            for item in results[:NARRATION_MAX_LINES]:
+                if not isinstance(item, dict):
+                    continue
+                public_results.append(
+                    {
+                        "id": str(item.get("id") or "")[:80],
+                        "status": str(item.get("status") or "")[:32],
+                        "duration": item.get("duration")
+                        if isinstance(item.get("duration"), (int, float))
+                        and not isinstance(item.get("duration"), bool)
+                        else None,
+                        "asr": str(item.get("asr") or "")[:64] or None,
+                        "error": self._scrub_narration_text(str(item.get("error") or ""))[:500]
+                        or None,
+                    }
+                )
+            state["results"] = public_results
+        log_tail = value.get("logTail")
+        if isinstance(log_tail, list):
+            state["logTail"] = [
+                self._scrub_narration_text(str(line))[:500]
+                for line in log_tail[-NARRATION_LOG_LINES:]
+            ]
+        return state
+
+    def _read_persisted_job(self, project_dir: Path, project: str) -> dict[str, Any] | None:
+        path = self._status_file(project_dir)
+        with self._status_lock:
+            if not os.path.lexists(path):
+                return None
+            if _is_link(path) or not path.is_file():
+                raise NarrationError("narration status is unavailable", 500)
+            try:
+                if path.stat().st_size > NARRATION_BODY_LIMIT:
+                    raise NarrationError("narration status is unavailable", 500)
+                value = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                state = self._idle_job_state(project)
+                state["status"] = "unknown"
+                state["error"] = "Saved narration status could not be read."
+                return state
+        if not isinstance(value, dict) or value.get("project") != project:
+            state = self._idle_job_state(project)
+            state["status"] = "unknown"
+            state["error"] = "Saved narration status does not match this project."
+            return state
+        return self._public_job_state(value, project)
+
+    def _narration_status_for(self, project: str, project_dir: Path) -> dict[str, Any]:
+        state = self._read_persisted_job(project_dir, project)
+        if state is None:
+            return self._idle_job_state(project)
+        status = state.get("status")
+        if status not in {"queued", "running", "orphaned"}:
+            return state
+        with self._job_lock:
+            active = self._active_job
+            if active is not None and active.job_id == state.get("jobId"):
+                active_state = active.state()
+                if (
+                    active.status in {"completed", "failed", "stopped"}
+                    and not active.finalized
+                ):
+                    active_state["status"] = "running"
+                return self._public_job_state(active_state, project)
+            fresh = self._read_persisted_job(project_dir, project)
+            if fresh is not None:
+                state = fresh
+                status = state.get("status")
+                if status not in {"queued", "running", "orphaned"}:
+                    return state
+        alive = bool(state.get("pid")) and self._process_check(state.get("pid"))
+        if alive:
+            if status != "orphaned":
+                state["status"] = "orphaned"
+                state["error"] = (
+                    "A narration process from an earlier launcher session is still running. "
+                    "Wait for it to finish before starting another job."
+                )
+                state["updatedAt"] = narration_now()
+                self._write_status(project_dir, state)
+            return state
+        state["status"] = "interrupted"
+        state["error"] = (
+            "The launcher restarted before this narration job finished. "
+            "Inspect voice/out before starting another job."
+        )
+        state["updatedAt"] = narration_now()
+        self._write_status(project_dir, state)
+        return state
+
+    def _has_live_narration_job(self) -> bool:
+        try:
+            root = self._prepare_root()
+            entries = list(os.scandir(root))
+        except (AttachmentError, OSError):
+            return False
+        for entry in entries:
+            try:
+                name = entry.name
+                validate_project(name)
+                if _is_link(Path(entry.path)) or not entry.is_dir(follow_symlinks=False):
+                    continue
+            except (AttachmentError, OSError):
+                continue
+            project_dir = Path(entry.path)
+            try:
+                state = self._read_persisted_job(project_dir, name)
+            except NarrationError:
+                continue
+            if not state or state.get("status") not in {"queued", "running", "orphaned"}:
+                continue
+            pid = state.get("pid")
+            if pid and self._process_check(pid):
+                return True
+        return False
+
+    def _write_status(self, project_dir: Path, state: dict[str, Any]) -> None:
+        if _is_link(self._status_file(project_dir).parent):
+            return
+        try:
+            with self._status_lock:
+                _write_json_atomic(self._status_file(project_dir), state)
+        except OSError:
+            pass
+
+    def _write_narration_lines(self, voice_dir: Path, lines: list[dict[str, Any]]) -> Path:
+        path = voice_dir / NARRATION_LINES_NAME
+        if os.path.lexists(path) and (_is_link(path) or not path.is_file()):
+            raise NarrationError("narration lines are unavailable", 500)
+        try:
+            _write_json_atomic(path, lines)
+        except OSError:
+            raise NarrationError("could not save narration lines", 500) from None
+        return path
+
+    def _narration_command(
+        self,
+        lines_path: Path,
+        out_dir: Path,
+        voice: dict[str, str],
+        no_asr: bool,
+        *,
+        only_ids: list[str] | None = None,
+        retry_ids: list[str] | None = None,
+        stop_file: Path | None = None,
+    ) -> list[str]:
+        command = [
+            self.narration_python,
+            str(self.narration_script),
+            "--lines",
+            str(lines_path),
+            "--out-dir",
+            str(out_dir),
+            "--voice-name",
+            voice["name"],
+            "--throttle",
+            format(NARRATION_THROTTLE_SECONDS, "g"),
+            "--wrapper-attempts",
+            str(NARRATION_WRAPPER_ATTEMPTS),
+            "--retry-delay",
+            format(NARRATION_RETRY_DELAY, "g"),
+        ]
+        if voice["id"] == DEFAULT_VOICE_ID:
+            command.extend(["--voice-id", DEFAULT_VOICE_ID])
+        if no_asr:
+            command.append("--no-asr")
+        for line_id in only_ids or []:
+            command.extend(["--only-line", line_id])
+        for line_id in retry_ids or []:
+            command.extend(["--retry-line", line_id])
+        if stop_file is not None:
+            command.extend(["--stop-file", str(stop_file)])
+        return command
+
+    def _persist_job(self, job: _NarrationJob) -> None:
+        if _is_link(job.out_dir):
+            return
+        try:
+            with self._status_lock:
+                _write_json_atomic(job.out_dir / NARRATION_STATUS_NAME, job.state())
+        except OSError:
+            pass
+
+    def start_narration(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise NarrationError("the narration request must be an object")
+        project = payload.get("project")
+        project_dir = self._narration_project_dir(project)
+        slug = project_dir.name
+        source, saved, _ = self._project_source(project_dir)
+        if source is None or not saved:
+            raise NarrationError(
+                "save the English narration source before recording", 409
+            )
+        requested_revision = payload.get("sourceRevision")
+        if not isinstance(requested_revision, str) or not requested_revision:
+            raise NarrationError(
+                "save the English narration source before recording", 409
+            )
+        if requested_revision != source["revision"]:
+            raise NarrationError(
+                "the saved narration source changed; save it again before recording", 409
+            )
+        only_ids = normalize_narration_ids(payload.get("onlyIds"), "onlyIds")
+        retry_ids = normalize_narration_ids(payload.get("retryIds"), "retryIds")
+        source_ids = [line["id"] for line in source["lines"]]
+        source_id_set = set(source_ids)
+        if only_ids:
+            unknown = sorted(set(only_ids) - source_id_set)
+            if unknown:
+                raise NarrationError(
+                    "onlyIds contains line ids that are not in the saved source: "
+                    + ", ".join(unknown)
+                )
+        if retry_ids:
+            unknown = sorted(set(retry_ids) - source_id_set)
+            if unknown:
+                raise NarrationError(
+                    "retryIds contains line ids that are not in the saved source: "
+                    + ", ".join(unknown)
+                )
+            if only_ids is None:
+                only_ids = list(retry_ids)
+            elif set(retry_ids) - set(only_ids):
+                raise NarrationError("retryIds must be included in onlyIds")
+        selected_set = set(only_ids) if only_ids is not None else None
+        selected_lines = [
+            line
+            for line in source["lines"]
+            if selected_set is None or line["id"] in selected_set
+        ]
+        if not selected_lines:
+            raise NarrationError("no saved lines are selected for narration")
+        voice = normalize_narration_voice(payload.get("voice"))
+        no_asr = payload.get("noAsr")
+        if no_asr is None:
+            no_asr = False
+        if not isinstance(no_asr, bool):
+            raise NarrationError("noAsr must be true or false")
+        normalize_narration_confirmation(payload.get("confirm"), selected_lines, voice)
+        if not self.narration_script.is_file():
+            raise NarrationError("the video-production narration helper is unavailable", 503)
+        with self._job_lock:
+            active = self._active_job
+            if active is not None and active.thread is not None and active.thread.is_alive():
+                raise NarrationError("another narration job is already running", 409)
+            persisted = self._read_persisted_job(project_dir, slug)
+            if persisted is not None and persisted.get("status") in {"queued", "running", "orphaned"}:
+                pid = persisted.get("pid")
+                if pid and self._process_check(pid):
+                    raise NarrationError("another narration job is already running", 409)
+            if self._has_live_narration_job():
+                raise NarrationError("another narration job is already running", 409)
+            voice_dir = self._narration_subdir(project_dir, NARRATION_VOICE_DIR)
+            out_dir = self._narration_subdir(voice_dir, NARRATION_OUT_DIR)
+            lines_path = self._write_narration_lines(voice_dir, source["lines"])
+            stop_file = out_dir / NARRATION_STOP_NAME
+            _unlink(stop_file)
+            command = self._narration_command(
+                lines_path,
+                out_dir,
+                voice,
+                no_asr,
+                only_ids=only_ids,
+                retry_ids=retry_ids,
+                stop_file=stop_file,
+            )
+            job = _NarrationJob(
+                job_id=secrets.token_hex(8),
+                project=slug,
+                voice=voice,
+                sentence_count=len(selected_lines),
+                total_lines=len(source["lines"]),
+                no_asr=no_asr,
+                out_dir=out_dir,
+                source_revision=source["revision"],
+                only_ids=only_ids,
+                retry_ids=retry_ids,
+                stop_file=stop_file,
+            )
+            job.status = "running"
+            self._persist_job(job)
+            child_env = os.environ.copy()
+            child_env["PYTHONUNBUFFERED"] = "1"
+            child_env["PYTHONIOENCODING"] = "utf-8"
+            try:
+                job.process = self._process_factory(
+                    command,
+                    cwd=str(self.repo_root),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    env=child_env,
+                )
+            except Exception as error:
+                job.status = "failed"
+                job.error = f"could not start the narration job: {error}"
+                job.finished_at = narration_now()
+                job.updated_at = job.finished_at
+                self._persist_job(job)
+                raise NarrationError("could not start the narration job", 503) from None
+            pid = getattr(job.process, "pid", None)
+            if isinstance(pid, int) and not isinstance(pid, bool):
+                job.pid = pid
+            self._active_job = job
+            job.thread = threading.Thread(
+                target=self._watch_narration,
+                args=(job,),
+                name=f"narration-{job.job_id}",
+                daemon=True,
+            )
+            self._persist_job(job)
+            started = self._public_job_state(job.state(), slug)
+            job.thread.start()
+            return started
+
+    def stop_narration(self, project: Any) -> dict[str, Any]:
+        project_dir = self._narration_project_dir(project)
+        slug = project_dir.name
+        state = self._narration_status_for(slug, project_dir)
+        if state.get("status") not in {"queued", "running", "orphaned"}:
+            raise NarrationError("no narration job is running", 409)
+        with self._job_lock:
+            voice_dir = self._voice_dir(project_dir, create=False)
+            if voice_dir is None:
+                raise NarrationError("no narration job is running", 409)
+            out_dir = voice_dir / NARRATION_OUT_DIR
+            if not os.path.lexists(out_dir) or _is_link(out_dir) or not out_dir.is_dir():
+                raise NarrationError("narration output is unavailable", 500)
+            stop_file = out_dir / NARRATION_STOP_NAME
+            if os.path.lexists(stop_file) and (_is_link(stop_file) or not stop_file.is_file()):
+                raise NarrationError("could not request a stop", 500)
+            try:
+                stop_file.write_text("stop\n", encoding="utf-8")
+            except OSError:
+                raise NarrationError("could not request a stop", 500) from None
+            active = self._active_job
+            if active is not None and active.job_id == state.get("jobId"):
+                active.stop_requested = True
+                active.updated_at = narration_now()
+                self._persist_job(active)
+            else:
+                persisted = self._read_persisted_job(project_dir, slug)
+                if persisted is not None:
+                    persisted["stopRequested"] = True
+                    persisted["updatedAt"] = narration_now()
+                    self._write_status(project_dir, persisted)
+        return self._narration_status_for(slug, project_dir)
+
+    def _scrub_narration_text(self, text: str) -> str:
+        token = ""
+        try:
+            token = (self._token_provider() or "").strip()
+        except Exception:
+            token = ""
+        if not token:
+            token = (os.environ.get("AI33_API") or "").strip()
+        return text.replace(token, "***") if token else text
+
+    def _consume_narration_line(self, job: _NarrationJob, raw: str) -> None:
+        line = str(raw).rstrip("\r\n")
+        if not line:
+            return
+        line = self._scrub_narration_text(line)[:500]
+        job.log_tail.append(line)
+        if len(job.log_tail) > NARRATION_LOG_LINES:
+            del job.log_tail[:-NARRATION_LOG_LINES]
+        stopped = NARRATION_STOPPED_RE.match(line)
+        if stopped:
+            job.stopped = True
+            job.stop_requested = True
+            job.updated_at = narration_now()
+            self._persist_job(job)
+            return
+        error_match = NARRATION_LINE_ERROR_RE.match(line)
+        if error_match:
+            line_id = error_match.group(1)
+            message = error_match.group(2).strip()
+            for result in reversed(job.results):
+                if result.get("id") == line_id and result.get("status") == "failed":
+                    result["error"] = message[:500]
+                    break
+            job.updated_at = narration_now()
+            self._persist_job(job)
+            return
+        match = NARRATION_PROGRESS_RE.match(line)
+        if not match:
+            return
+        line_id = match.group(1)
+        status = match.group(3)
+        duration = float(match.group(2))
+        job.processed += 1
+        if status == "failed":
+            job.failed_lines += 1
+        record = {
+            "id": line_id,
+            "status": status,
+            "duration": duration,
+            "asr": match.group(4),
+        }
+        existing = next(
+            (item for item in job.results if item.get("id") == line_id), None
+        )
+        if existing is not None:
+            existing.update(record)
+        elif len(job.results) < NARRATION_MAX_LINES:
+            job.results.append(record)
+        job.updated_at = narration_now()
+        self._persist_job(job)
+
+    def _watch_narration(self, job: _NarrationJob) -> None:
+        code: int | None = None
+        failure: str | None = None
+        try:
+            stream = getattr(job.process, "stdout", None)
+            if stream is not None:
+                for raw in stream:
+                    self._consume_narration_line(job, raw)
+            code = job.process.wait()
+        except Exception as error:
+            failure = str(error)
+        job.finished_at = narration_now()
+        job.updated_at = job.finished_at
+        if isinstance(code, int) and not isinstance(code, bool):
+            job.exit_code = code
+        if failure is not None:
+            job.status = "failed"
+            job.error = f"narration helper failed: {failure}"
+        elif job.stopped and job.failed_lines == 0:
+            job.status = "stopped"
+            job.error = None
+        elif job.exit_code != 0:
+            job.status = "failed"
+            first_failure = next(
+                (
+                    item
+                    for item in job.results
+                    if item.get("status") == "failed" and item.get("error")
+                ),
+                None,
+            )
+            if first_failure is not None:
+                job.error = str(first_failure.get("error"))
+            elif job.failed_lines:
+                job.error = (
+                    f"{job.failed_lines} narration line(s) failed; "
+                    "inspect the log and retry unfinished lines"
+                )
+            else:
+                job.error = (
+                    job.log_tail[-1]
+                    if job.log_tail
+                    else f"narration helper exited with code {code}"
+                )
+        elif job.processed < job.sentence_count:
+            if job.stop_requested:
+                job.status = "stopped"
+                job.error = None
+            else:
+                job.status = "failed"
+                job.error = (
+                    f"narration stopped after {job.processed} of {job.sentence_count} sentences"
+                )
+        else:
+            job.status = "completed"
+        if job.error:
+            job.error = self._scrub_narration_text(str(job.error))[:1500]
+        self._persist_job(job)
+        job.finalized = True
+        with self._job_lock:
+            if self._active_job is job:
+                self._active_job = None

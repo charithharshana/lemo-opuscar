@@ -24,7 +24,14 @@ export const SETTINGS_VERSION = 1;
 export const API = Object.freeze({
   catalog: '/api/composer/catalog',
   session: '/api/composer/session',
-  attachments: '/api/composer/attachments'
+  attachments: '/api/composer/attachments',
+  projects: '/api/composer/projects',
+  narration: '/api/composer/narration',
+  narrationStatus: '/api/composer/narration/status',
+  narrationSource: '/api/composer/narration/source',
+  narrationStop: '/api/composer/narration/stop',
+  narrationTakes: '/api/composer/narration/takes',
+  narrationAudio: '/api/composer/narration/audio'
 });
 
 const SETTING_ENUMS = {
@@ -420,6 +427,128 @@ export function uploadErrorMessage(status, error = '') {
   return error || `Upload failed (HTTP ${status}).`;
 }
 
+export function narrationVoiceLabel(voice = {}) {
+  const id = one(voice && voice.id);
+  const name = exact(voice && voice.name);
+  if (!id && !name) return 'the selected voice';
+  if (!name) return id;
+  if (!id) return name;
+  return `${name} (${id})`;
+}
+
+export function narrationSentenceCount(lines = []) {
+  return (Array.isArray(lines) ? lines : []).filter(line => line && exact(line.text)).length;
+}
+
+export function narrationPaidText(count, voice = {}) {
+  const n = Math.max(0, Number(count) || 0);
+  return `${n} ${n === 1 ? 'line' : 'lines'} · ${narrationVoiceLabel(voice)}`;
+}
+
+export function narrationLineId(lines = []) {
+  const used = new Set((Array.isArray(lines) ? lines : []).map(line => one(line && line.id)));
+  for (let index = 1; index <= 9999; index += 1) {
+    const id = `l${String(index).padStart(3, '0')}`;
+    if (!used.has(id)) return id;
+  }
+  return `l${Date.now().toString(36)}`;
+}
+
+export function narrationWordCount(text) {
+  const matches = String(text ?? '').match(/[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*/g);
+  return matches ? matches.length : 0;
+}
+
+export function narrationEstimateSeconds(words) {
+  const count = Math.max(0, Number(words) || 0);
+  return Math.round((count / 2.6) * 10) / 10;
+}
+
+export function formatNarrationClock(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  const whole = Math.floor(value);
+  const minutes = Math.floor(whole / 60);
+  const rest = whole % 60;
+  return `${minutes}:${String(rest).padStart(2, '0')}`;
+}
+
+export function narrationRequest(values = {}) {
+  const project = one(values.project);
+  const lines = (Array.isArray(values.lines) ? values.lines : [])
+    .map(line => {
+      const item = { id: exact(line && line.id), text: exact(line && line.text) };
+      const speed = Number(line && line.speed);
+      if (Number.isFinite(speed) && speed >= 0.5 && speed <= 1.5) item.speed = speed;
+      return item;
+    })
+    .filter(line => line.id && line.text);
+  const voice = { id: one(values.voice && values.voice.id), name: exact(values.voice && values.voice.name) };
+  const request = {
+    project,
+    sourceRevision: exact(values.sourceRevision),
+    voice,
+    noAsr: values.noAsr === true,
+    confirm: { sentences: lines.length, voiceId: voice.id, voiceName: voice.name }
+  };
+  const onlyIds = (Array.isArray(values.onlyIds) ? values.onlyIds : []).map(exact).filter(Boolean);
+  const retryIds = (Array.isArray(values.retryIds) ? values.retryIds : []).map(exact).filter(Boolean);
+  if (onlyIds.length) {
+    request.onlyIds = onlyIds;
+    request.confirm.sentences = onlyIds.length;
+  }
+  if (retryIds.length) request.retryIds = retryIds;
+  return request;
+}
+
+export function narrationUnfinished(lines = [], takes = []) {
+  const byId = new Map((Array.isArray(takes) ? takes : []).map(take => [one(take && take.id), take]));
+  return (Array.isArray(lines) ? lines : [])
+    .filter(line => {
+      const take = byId.get(one(line && line.id));
+      return !take || !take.audio || take.status === 'failed' || !!(take.asr && take.asr.error);
+    })
+    .map(line => one(line && line.id))
+    .filter(Boolean);
+}
+
+export function narrationFailed(lines = [], takes = []) {
+  const byId = new Map((Array.isArray(takes) ? takes : []).map(take => [one(take && take.id), take]));
+  return (Array.isArray(lines) ? lines : [])
+    .filter(line => {
+      const take = byId.get(one(line && line.id));
+      return !!take && take.status === 'failed';
+    })
+    .map(line => one(line && line.id))
+    .filter(Boolean);
+}
+
+export function narrationWordAt(words = [], time = 0) {
+  const at = Number(time);
+  if (!Number.isFinite(at) || !Array.isArray(words)) return -1;
+  let found = -1;
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    const start = Number(word && word[1]);
+    const end = Number(word && word[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (at >= start && at <= end + 0.04) found = index;
+    if (start > at) break;
+  }
+  return found;
+}
+
+export function narrationErrorMessage(status, error = '') {
+  if (status === 0) return 'Can’t reach the local launcher. Start it and retry.';
+  if (status === 401 || status === 403) return 'The local launcher rejected the narration session. Retry to get a new session.';
+  if (status === 404) return error || 'The local launcher is required for narration. Start it and retry.';
+  if (status === 409) return error || 'Another narration job is already running. Wait for it to finish.';
+  if (status === 413) return 'This narration request is too large.';
+  if (status === 415) return 'The local launcher did not accept the narration request format.';
+  if (status === 503) return error || 'The video-production narration helper is unavailable.';
+  if (status === 400) return error || 'The local launcher rejected the narration request.';
+  return error || `Narration request failed (HTTP ${status}).`;
+}
+
 function settingsEnum(key, value) {
   const text = one(value);
   return SETTING_ENUMS[key].includes(text) ? text : '';
@@ -751,6 +880,40 @@ function init() {
   const discardDialog = byId('discard-dialog');
   const discardCancel = byId('discard-cancel');
   const discardConfirm = byId('discard-confirm');
+  const narrationPanel = byId('narration-panel');
+  const narrationService = byId('narration-service');
+  const narrationProject = byId('narration-project');
+  const narrationVoice = byId('narration-voice');
+  const narrationSource = byId('narration-source');
+  const narrationSourceMeta = byId('narration-source-meta');
+  const narrationSourceStatus = byId('narration-source-status');
+  const narrationSourceWarning = byId('narration-source-warning');
+  const narrationSave = byId('narration-save');
+  const narrationSegmentsDetails = byId('narration-segments-details');
+  const narrationSegmentsSummary = byId('narration-segments-summary');
+  const narrationLinesBox = byId('narration-lines');
+  const narrationCount = byId('narration-count');
+  const narrationPaid = byId('narration-paid');
+  const narrationPaidCount = byId('narration-paid-count');
+  const narrationPaidNoun = byId('narration-paid-noun');
+  const narrationPaidVoice = byId('narration-paid-voice');
+  const narrationConfirm = byId('narration-confirm');
+  const narrationNoAsr = byId('narration-no-asr');
+  const narrationSubmit = byId('narration-submit');
+  const narrationStop = byId('narration-stop');
+  const narrationRetry = byId('narration-retry');
+  const narrationJobBox = byId('narration-job');
+  const narrationStatus = byId('narration-status');
+  const narrationProgress = byId('narration-progress');
+  const narrationLog = byId('narration-log');
+  const narrationWarning = byId('narration-warning');
+  const narrationRefresh = byId('narration-refresh');
+  const narrationReview = byId('narration-review');
+  const narrationReviewSummary = byId('narration-review-summary');
+  const narrationTakesRefresh = byId('narration-takes-refresh');
+  const narrationAudio = byId('narration-audio');
+  const narrationAudioLabel = byId('narration-audio-label');
+  const narrationTakesBox = byId('narration-takes');
   const ideas = document.querySelectorAll('[data-idea]');
 
   let storage = null;
@@ -784,7 +947,33 @@ function init() {
     copiedPrompt: '',
     copyShown: false,
     copyTimer: 0,
-    uid: 0
+    uid: 0,
+    narration: {
+      projects: [],
+      projectsFailed: false,
+      job: null,
+      pollTimer: 0,
+      project: '',
+      submitting: false,
+      saving: false,
+      stopping: false,
+      source: '',
+      sourceSnapshot: '',
+      sourceRevision: '',
+      sourceSaved: false,
+      sourceUpdatedAt: '',
+      segments: [],
+      takes: [],
+      takesLoading: false,
+      takesLoaded: false,
+      takesError: '',
+      currentLine: '',
+      loadedLine: '',
+      currentWords: [],
+      activeWord: -1,
+      retryMode: false,
+      rowId: 0
+    }
   };
 
   const setHint = text => {
@@ -968,6 +1157,7 @@ function init() {
       const voices = normalizedVoices(data.voices);
       state.catalogStatus = errors || !voices.length ? 'error' : 'ready';
       renderVoiceOptions(voices);
+      renderNarrationVoices(voices);
       if (errors) {
         setVoiceStatus('error', `The local launcher is running, but AI33 voices are unavailable: ${errors}`);
       } else if (!voices.length) {
@@ -982,6 +1172,7 @@ function init() {
       state.catalogStatus = 'error';
       state.service = e && e.reachable === false ? 'offline' : 'ready';
       renderVoiceOptions([]);
+      renderNarrationVoices([]);
       if (state.service === 'offline') {
         setVoiceStatus('error', 'Local launcher required for the live voice list and uploads. The prompt composer still works.');
       } else {
@@ -1024,6 +1215,855 @@ function init() {
       setVoiceWarning('This saved voice is not in the live catalog. Choose another voice or keep it; the prompt tells the agent to verify the exact name and id and never substitute another voice.');
     } else {
       setVoiceWarning('');
+    }
+  };
+
+  const setNarrationService = (kind, text) => {
+    if (!narrationService) return;
+    narrationService.dataset.state = kind;
+    narrationService.textContent = text;
+  };
+
+  const setNarrationWarning = text => {
+    if (!narrationWarning) return;
+    narrationWarning.hidden = !text;
+    narrationWarning.textContent = text || '';
+  };
+
+  const narrationVoiceValue = () => {
+    const option = narrationVoice && narrationVoice.selectedOptions ? narrationVoice.selectedOptions[0] : null;
+    if (!option || !option.value) return { id: 'clone_2698781', name: 'Aaron Ralby' };
+    return { id: one(option.value), name: exact(option.dataset.name || '') };
+  };
+
+  const renderNarrationVoices = voices => {
+    if (!narrationVoice) return;
+    const current = one(narrationVoice.value) || 'clone_2698781';
+    const options = [{ id: 'clone_2698781', name: 'Aaron Ralby', label: 'Aaron Ralby — clone_2698781' }];
+    const seen = new Set(['clone_2698781']);
+    for (const voice of Array.isArray(voices) ? voices : []) {
+      const id = one(voice && voice.id);
+      const name = exact(voice && voice.name);
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+      options.push({ id, name, label: `${name} — ${id}` });
+    }
+    narrationVoice.replaceChildren(...options.map(voice => {
+      const option = document.createElement('option');
+      option.value = voice.id;
+      option.dataset.name = voice.name;
+      option.textContent = voice.label;
+      return option;
+    }));
+    narrationVoice.value = options.some(option => option.id === current) ? current : 'clone_2698781';
+    if (narrationVoice.value !== current && narrationConfirm) narrationConfirm.checked = false;
+    updateNarrationUi();
+  };
+
+  const narrationSourceText = () => (narrationSource ? narrationSource.value : state.narration.source);
+
+  const narrationSourceDirty = () => narrationSourceText() !== state.narration.sourceSnapshot;
+
+  const narrationSourceCounts = () => {
+    const text = narrationSourceText();
+    return { words: narrationWordCount(text), chars: String(text).length };
+  };
+
+  const setNarrationSourceWarning = text => {
+    if (!narrationSourceWarning) return;
+    narrationSourceWarning.hidden = !text;
+    narrationSourceWarning.textContent = text || '';
+  };
+
+  const renderNarrationSegments = () => {
+    if (!narrationLinesBox) return;
+    const segments = Array.isArray(state.narration.segments) ? state.narration.segments : [];
+    narrationLinesBox.replaceChildren(...segments.map((line, index) => {
+      const row = document.createElement('li');
+      row.className = 'cp-narration-line';
+      row.dataset.lineId = one(line && line.id);
+      const id = document.createElement('span');
+      id.className = 'cp-narration-line-id';
+      id.textContent = `${index + 1}`.padStart(2, '0');
+      const text = document.createElement('p');
+      text.className = 'cp-narration-line-text';
+      text.textContent = exact(line && line.text);
+      row.append(id, text);
+      return row;
+    }));
+  };
+
+  const narrationUnfinishedIds = () => narrationUnfinished(state.narration.segments, state.narration.takes);
+
+  const narrationFailedIds = () => narrationFailed(state.narration.segments, state.narration.takes);
+
+  const updateNarrationUi = (options = {}) => {
+    if (options.resetConfirm && narrationConfirm) narrationConfirm.checked = false;
+    const sourceText = narrationSourceText();
+    const dirty = narrationSourceDirty();
+    const count = Array.isArray(state.narration.segments) ? state.narration.segments.length : 0;
+    const words = (state.narration.segments || []).reduce((total, line) => total + narrationWordCount(line && line.text), 0);
+    const counts = narrationSourceCounts();
+    const voice = narrationVoiceValue();
+    const project = narrationProject ? one(narrationProject.value) : '';
+    const job = state.narration.job;
+    const running = !!(job && ['queued', 'running', 'orphaned'].includes(job.status));
+    const loadingProject = !!(narrationProject && narrationProject.dataset.loading === '1');
+    const busy = running || state.narration.submitting || state.narration.saving || loadingProject;
+    const unfinished = narrationUnfinishedIds();
+    if (state.narration.retryMode && !unfinished.length) state.narration.retryMode = false;
+    const retryMode = !!state.narration.retryMode && unfinished.length > 0;
+    if (narrationSourceMeta) {
+      narrationSourceMeta.textContent = `${counts.words} ${counts.words === 1 ? 'word' : 'words'} · ${counts.chars} ${counts.chars === 1 ? 'character' : 'characters'}`;
+    }
+    if (narrationSourceStatus) {
+      let text = 'No source saved.';
+      let kind = '';
+      if (state.narration.saving) {
+        text = 'Saving…';
+        kind = 'dirty';
+      } else if (state.narration.sourceRevision) {
+        if (dirty) {
+          text = 'Unsaved changes. Save before recording.';
+          kind = 'dirty';
+        } else if (state.narration.sourceSaved) {
+          text = 'Saved.';
+          kind = 'saved';
+        } else {
+          text = 'Imported preview. Save before recording.';
+          kind = 'dirty';
+        }
+      } else if (sourceText.trim()) {
+        text = 'Not saved yet.';
+        kind = 'dirty';
+      }
+      narrationSourceStatus.textContent = text;
+      narrationSourceStatus.dataset.state = kind;
+    }
+    if (narrationSegmentsDetails) narrationSegmentsDetails.hidden = count === 0;
+    if (narrationSegmentsSummary) {
+      narrationSegmentsSummary.textContent = `${count} ${count === 1 ? 'line' : 'lines'} · ${words} ${words === 1 ? 'word' : 'words'} · ~${formatNarrationClock(narrationEstimateSeconds(words))}${dirty ? ' · saved preview' : ''}`;
+    }
+    if (narrationCount) {
+      let text = '';
+      if (dirty) text = 'Save changes to resegment before recording.';
+      else if (!state.narration.sourceRevision) text = 'Save the source to see lines.';
+      else if (!state.narration.sourceSaved) text = `${count} imported ${count === 1 ? 'line' : 'lines'}; save the source before recording.`;
+      else if (!count) text = 'The saved source has no lines.';
+      else text = `${count} saved ${count === 1 ? 'line' : 'lines'} ready; about ${formatNarrationClock(narrationEstimateSeconds(words))} of speech.`;
+      if (narrationCount.textContent !== text) narrationCount.textContent = text;
+    }
+    if (narrationSave) {
+      narrationSave.disabled = !project || state.narration.saving || running || state.narration.submitting || (!dirty && !!state.narration.sourceRevision && state.narration.sourceSaved);
+      narrationSave.textContent = state.narration.saving ? 'Saving…' : 'Save source';
+    }
+    if (narrationSource) narrationSource.disabled = busy;
+    if (narrationPaidCount) narrationPaidCount.textContent = String(retryMode ? unfinished.length : count);
+    if (narrationPaidNoun) narrationPaidNoun.textContent = (retryMode ? unfinished.length : count) === 1 ? 'request' : 'requests';
+    if (narrationPaidVoice) narrationPaidVoice.textContent = narrationVoiceLabel(voice);
+    if (narrationPaid) {
+      let text = '';
+      if (!project) text = 'Choose a video project.';
+      else if (dirty) text = 'Save your English source before recording.';
+      else if (!state.narration.sourceRevision || !state.narration.sourceSaved) text = 'Save the English source before recording.';
+      else if (retryMode) {
+        const n = unfinished.length;
+        text = `Ready to retry ${n} selected ${n === 1 ? 'line' : 'lines'}; completed takes are reused and at most ${n} paid ${n === 1 ? 'request is' : 'requests are'} approved.`;
+      }
+      else if (!count) text = 'The saved source has no lines.';
+      else text = `Ready to submit ${narrationPaidText(count, voice)}.`;
+      if (narrationPaid.textContent !== text) narrationPaid.textContent = text;
+    }
+    if (narrationSubmit) {
+      const allowed = !!project && !!state.narration.sourceRevision && state.narration.sourceSaved && !dirty && (retryMode ? unfinished.length > 0 : count > 0) && !!narrationConfirm && narrationConfirm.checked && !busy;
+      narrationSubmit.disabled = !allowed;
+      narrationSubmit.textContent = retryMode
+        ? `Retry ${unfinished.length} unfinished`
+        : 'Generate narration';
+    }
+    if (narrationStop) {
+      const canStop = running && !!job && job.cancellable !== false;
+      narrationStop.hidden = !canStop;
+      narrationStop.disabled = !canStop || state.narration.stopping || !!(job && job.stopRequested);
+      narrationStop.textContent = job && job.stopRequested ? 'Stopping after this line…' : 'Stop after current line';
+    }
+    if (narrationRetry) {
+      narrationRetry.hidden = !unfinished.length || running || busy || !state.narration.sourceRevision || !state.narration.sourceSaved;
+      narrationRetry.disabled = running || busy;
+      narrationRetry.textContent = retryMode ? 'Cancel retry' : `Retry unfinished (${unfinished.length})`;
+    }
+    if (narrationReview) {
+      narrationReview.hidden = !state.narration.takes.length && !running;
+    }
+    if (narrationNoAsr) narrationNoAsr.disabled = busy;
+    if (narrationConfirm) narrationConfirm.disabled = busy;
+    if (narrationVoice) narrationVoice.disabled = busy;
+    if (narrationRefresh) {
+      narrationRefresh.disabled = busy || state.narration.takesLoading || !!(narrationProject && narrationProject.dataset.loading === '1');
+    }
+    if (narrationTakesRefresh) narrationTakesRefresh.disabled = state.narration.takesLoading;
+    if (narrationProject) {
+      narrationProject.disabled = busy || state.narration.projectsFailed || narrationProject.dataset.loading === '1';
+    }
+  };
+
+  const stopNarrationPolling = () => {
+    if (!state.narration.pollTimer) return;
+    window.clearTimeout(state.narration.pollTimer);
+    state.narration.pollTimer = 0;
+  };
+
+  const applyNarrationJob = job => {
+    const previous = state.narration.job;
+    const value = job && typeof job === 'object' ? job : null;
+    state.narration.job = value;
+    const status = value ? one(value.status) : 'idle';
+    const total = value ? Number(value.sentenceCount) || 0 : 0;
+    const done = value ? Number(value.processed) || 0 : 0;
+    const failed = value ? Number(value.failed) || 0 : 0;
+    let text = '';
+    let kind = 'idle';
+    if (status === 'queued') {
+      text = 'Queued. The local helper starts one line at a time.';
+      kind = 'loading';
+    } else if (status === 'running') {
+      text = value && value.stopRequested
+        ? `Stopping after the current line: ${done} of ${total} lines reported.`
+        : `Running: ${done} of ${total} lines reported, one at a time.`;
+      kind = 'loading';
+    } else if (status === 'completed') {
+      text = `Completed ${done} of ${total} lines. Review the audio and transcript below.`;
+      kind = 'ok';
+    } else if (status === 'stopped') {
+      text = `Stopped after ${done} of ${total} lines. Completed takes are saved; resume only the unfinished lines.`;
+      kind = 'ok';
+    } else if (status === 'failed') {
+      text = `Failed${value && value.error ? `: ${value.error}` : '.'}${failed ? ` ${failed} line${failed === 1 ? '' : 's'} failed.` : ''}`;
+      kind = 'error';
+    } else if (status === 'interrupted') {
+      text = (value && value.error) || 'Interrupted: the launcher restarted before this job finished.';
+      kind = 'error';
+    } else if (status === 'orphaned') {
+      text = (value && value.error) || 'A narration process from an earlier launcher session is still running.';
+      kind = 'error';
+    } else if (status === 'unknown') {
+      text = (value && value.error) || 'Narration status is unavailable.';
+      kind = 'error';
+    }
+    if (narrationStatus) {
+      narrationStatus.textContent = text;
+      narrationStatus.dataset.state = kind;
+    }
+    if (narrationJobBox) narrationJobBox.hidden = !status || status === 'idle';
+    if (narrationProgress) {
+      const visible = ['queued', 'running', 'completed', 'failed', 'stopped', 'interrupted', 'orphaned'].includes(status);
+      narrationProgress.hidden = !visible || total <= 0;
+      narrationProgress.max = Math.max(1, total);
+      narrationProgress.value = Math.min(done, Math.max(1, total));
+      narrationProgress.setAttribute('aria-valuetext', `${done} of ${total} lines reported`);
+    }
+    if (narrationLog) {
+      const log = value && Array.isArray(value.logTail) ? value.logTail : [];
+      narrationLog.hidden = !log.length;
+      narrationLog.textContent = log.map(line => String(line).replace(/\t/g, '  ')).join('\n');
+    }
+    updateNarrationUi();
+    if (status === 'queued' || status === 'running' || status === 'orphaned') {
+      scheduleNarrationPoll();
+    } else {
+      stopNarrationPolling();
+      if (status !== 'idle' && status !== 'unknown' && previous !== value) {
+        loadNarrationTakes();
+      }
+    }
+  };
+
+  const scheduleNarrationPoll = () => {
+    stopNarrationPolling();
+    if (!state.narration.project) return;
+    state.narration.pollTimer = window.setTimeout(pollNarration, 2500);
+  };
+
+  const pollNarration = async () => {
+    state.narration.pollTimer = 0;
+    const project = state.narration.project;
+    if (!project) return;
+    try {
+      const job = await getJson(`${API.narrationStatus}?project=${encodeURIComponent(project)}`);
+      if (state.narration.project !== project) return;
+      applyNarrationJob(job);
+    } catch (e) {
+      if (state.narration.project !== project) return;
+      setNarrationWarning(narrationErrorMessage(e && e.status, e && e.message));
+      if (state.narration.job && ['queued', 'running', 'orphaned'].includes(state.narration.job.status)) {
+        scheduleNarrationPoll();
+      }
+    }
+  };
+
+  const normalizeNarrationTakes = lines => (Array.isArray(lines) ? lines : [])
+    .map(line => {
+      const id = one(line && line.id);
+      if (!id) return null;
+      const asr = line && line.asr && typeof line.asr === 'object' ? line.asr : null;
+      const words = asr && Array.isArray(asr.words)
+        ? asr.words.filter(word => Array.isArray(word) && word.length >= 3 && exact(word[0]) && Number.isFinite(Number(word[1])) && Number.isFinite(Number(word[2])))
+          .map(word => [exact(word[0]), Number(word[1]), Number(word[2])])
+        : [];
+      return {
+        id,
+        text: exact(line && line.text),
+        duration: Number.isFinite(Number(line && line.duration)) ? Number(line.duration) : null,
+        audio: !!(line && line.audio),
+        status: line && line.status ? exact(line.status) : '',
+        error: exact(line && line.error),
+        asr: asr ? {
+          transcript: exact(asr.transcript),
+          words,
+          match: typeof asr.match === 'boolean' ? asr.match : null,
+          why: exact(asr.why),
+          error: exact(asr.error)
+        } : null
+      };
+    })
+    .filter(Boolean);
+
+  const renderNarrationTakes = () => {
+    if (!narrationTakesBox) return;
+    const takes = state.narration.takes;
+    narrationTakesBox.replaceChildren(...takes.map((take, takeIndex) => {
+      const row = document.createElement('li');
+      row.className = 'cp-take';
+      row.dataset.takeId = take.id;
+      if (state.narration.currentLine === take.id) row.dataset.current = '1';
+      const head = document.createElement('div');
+      head.className = 'cp-take-head';
+      const index = document.createElement('span');
+      index.className = 'cp-take-index';
+      index.textContent = `${takeIndex + 1}`.padStart(2, '0');
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'cp-take-play';
+      play.dataset.playTake = take.id;
+      play.textContent = state.narration.currentLine === take.id ? 'Playing' : 'Play';
+      play.disabled = !take.audio;
+      play.setAttribute('aria-label', `Play line ${takeIndex + 1}: ${take.text.slice(0, 80)}`);
+      const meta = document.createElement('span');
+      meta.className = 'cp-take-meta';
+      meta.textContent = take.duration == null ? 'No duration' : `${take.duration.toFixed(2)} s`;
+      const badge = document.createElement('span');
+      badge.className = 'cp-take-badge';
+      let badgeText = 'No transcript';
+      let badgeState = '';
+      if (take.status === 'failed') {
+        badgeText = 'Failed';
+        badgeState = 'error';
+      } else if (!take.audio) {
+        badgeText = 'No audio';
+        badgeState = 'error';
+      } else if (take.asr && take.asr.error) {
+        badgeText = 'Transcript failed';
+        badgeState = 'error';
+      } else if (take.asr && take.asr.match === false) {
+        badgeText = 'Check wording';
+        badgeState = 'warn';
+      } else if (take.asr && take.asr.match === true) {
+        badgeText = 'Matches script';
+        badgeState = 'ok';
+      } else if (take.asr && take.asr.transcript) {
+        badgeText = 'Transcript';
+      } else if (!take.asr) {
+        badgeText = 'No transcript';
+      }
+      badge.textContent = badgeText;
+      if (badgeState) badge.dataset.state = badgeState;
+      head.append(index, play, meta, badge);
+      const grid = document.createElement('div');
+      grid.className = 'cp-take-grid';
+      const script = document.createElement('div');
+      script.className = 'cp-take-script';
+      const scriptLabel = document.createElement('span');
+      scriptLabel.className = 'cp-take-label';
+      scriptLabel.textContent = 'English script';
+      const scriptText = document.createElement('span');
+      scriptText.textContent = take.text;
+      script.append(scriptLabel, scriptText);
+      const heard = document.createElement('div');
+      heard.className = 'cp-take-heard';
+      const heardLabel = document.createElement('span');
+      heardLabel.className = 'cp-take-label';
+      heardLabel.textContent = 'Local transcript';
+      heard.appendChild(heardLabel);
+      if (take.asr && take.asr.words.length) {
+        take.asr.words.forEach((word, index) => {
+          const span = document.createElement('span');
+          span.className = 'cp-word';
+          span.dataset.wordIndex = String(index);
+          span.textContent = `${word[0]} `;
+          heard.appendChild(span);
+        });
+      } else if (take.asr && take.asr.transcript) {
+        heard.appendChild(document.createTextNode(take.asr.transcript));
+      } else {
+        const empty = document.createElement('span');
+        empty.className = 'cp-take-empty';
+        if (take.error) empty.textContent = `Generation failed: ${take.error}`;
+        else if (take.asr && take.asr.error) empty.textContent = `Transcript failed: ${take.asr.error}`;
+        else if (take.audio) empty.textContent = 'No local transcript (--no-asr).';
+        else empty.textContent = 'Generate this line to hear it.';
+        heard.appendChild(empty);
+      }
+      grid.append(script, heard);
+      row.append(head, grid);
+      return row;
+    }));
+  };
+
+  const updateNarrationTakeState = () => {
+    if (!narrationTakesBox) return;
+    narrationTakesBox.querySelectorAll('[data-take-id]').forEach(row => {
+      const id = row.dataset.takeId;
+      if (id === state.narration.currentLine) row.dataset.current = '1';
+      else delete row.dataset.current;
+      const button = row.querySelector('[data-play-take]');
+      if (button) button.textContent = id === state.narration.currentLine ? 'Playing' : 'Play';
+    });
+  };
+
+  const clearNarrationWordHighlight = () => {
+    state.narration.activeWord = -1;
+    if (!narrationTakesBox) return;
+    narrationTakesBox.querySelectorAll('[data-word-index].is-active').forEach(word => {
+      word.classList.remove('is-active');
+    });
+  };
+
+  const clearNarrationAudio = () => {
+    state.narration.currentLine = '';
+    state.narration.loadedLine = '';
+    state.narration.currentWords = [];
+    clearNarrationWordHighlight();
+    if (narrationAudio) {
+      try { narrationAudio.pause(); } catch (e) {}
+      narrationAudio.removeAttribute('src');
+      narrationAudio.hidden = true;
+      try { narrationAudio.load(); } catch (e) {}
+    }
+    if (narrationAudioLabel) {
+      narrationAudioLabel.textContent = state.narration.takes.some(take => take.audio)
+        ? 'Choose a line to play.'
+        : 'No audio takes yet.';
+    }
+    updateNarrationTakeState();
+  };
+
+  const playNarrationTake = async id => {
+    const take = state.narration.takes.find(item => item.id === id);
+    if (!take || !take.audio || !narrationAudio) return;
+    state.narration.currentLine = take.id;
+    state.narration.loadedLine = take.id;
+    state.narration.currentWords = take.asr && Array.isArray(take.asr.words) ? take.asr.words : [];
+    clearNarrationWordHighlight();
+    const project = state.narration.project;
+    const position = state.narration.takes.findIndex(item => item.id === take.id) + 1;
+    narrationAudio.hidden = false;
+    narrationAudio.src = `${API.narrationAudio}?project=${encodeURIComponent(project)}&id=${encodeURIComponent(take.id)}`;
+    if (narrationAudioLabel) narrationAudioLabel.textContent = `Playing line ${position} · ${narrationVoiceLabel(narrationVoiceValue())}`;
+    updateNarrationTakeState();
+    try {
+      await narrationAudio.play();
+    } catch (e) {
+      state.narration.currentLine = '';
+      state.narration.currentWords = [];
+      updateNarrationTakeState();
+      if (narrationAudioLabel) narrationAudioLabel.textContent = `Could not play line ${position}. Check the take and retry.`;
+    }
+  };
+
+  const highlightNarrationAudio = () => {
+    if (!narrationTakesBox || !narrationAudio || !state.narration.currentLine) return;
+    const row = Array.from(narrationTakesBox.querySelectorAll('[data-take-id]'))
+      .find(item => item.dataset.takeId === state.narration.currentLine);
+    if (!row) return;
+    const index = narrationWordAt(state.narration.currentWords, narrationAudio.currentTime);
+    if (index === state.narration.activeWord) return;
+    state.narration.activeWord = index;
+    row.querySelectorAll('[data-word-index]').forEach(word => {
+      word.classList.toggle('is-active', Number(word.dataset.wordIndex) === index);
+    });
+  };
+
+  const loadNarrationTakes = async () => {
+    const project = state.narration.project;
+    if (!project) {
+      state.narration.takes = [];
+      state.narration.takesLoaded = false;
+      renderNarrationTakes();
+      return;
+    }
+    state.narration.takesLoading = true;
+    try {
+      const data = await getJson(`${API.narrationTakes}?project=${encodeURIComponent(project)}`);
+      if (state.narration.project !== project) return;
+      state.narration.takes = normalizeNarrationTakes(data && data.lines);
+      state.narration.takesLoaded = true;
+      if (state.narration.currentLine && !state.narration.takes.some(take => take.id === state.narration.currentLine && take.audio)) {
+        clearNarrationAudio();
+      }
+      renderNarrationTakes();
+      updateNarrationTakeState();
+      if (state.narration.takesError) {
+        state.narration.takesError = '';
+        setNarrationWarning('');
+      }
+      if (!state.narration.currentLine) {
+        const playable = state.narration.takes.filter(take => take.audio);
+        if (playable.length && narrationAudio) {
+          const chosen = playable.find(take => take.id === state.narration.loadedLine) || playable[0];
+          const position = state.narration.takes.findIndex(take => take.id === chosen.id) + 1;
+          state.narration.loadedLine = chosen.id;
+          state.narration.currentWords = chosen.asr && Array.isArray(chosen.asr.words) ? chosen.asr.words : [];
+          narrationAudio.hidden = false;
+          narrationAudio.src = `${API.narrationAudio}?project=${encodeURIComponent(project)}&id=${encodeURIComponent(chosen.id)}`;
+          narrationAudio.load();
+          if (narrationAudioLabel) narrationAudioLabel.textContent = `Line ${position} ready. Press play or choose a line.`;
+        } else {
+          state.narration.loadedLine = '';
+          if (narrationAudio) narrationAudio.hidden = true;
+          if (narrationAudioLabel) narrationAudioLabel.textContent = 'No audio takes yet.';
+        }
+      }
+      if (narrationReviewSummary) {
+        const playable = state.narration.takes.filter(take => take.audio).length;
+        const transcripts = state.narration.takes.filter(take => take.asr && take.asr.transcript).length;
+        const attention = state.narration.takes.filter(take => !take.audio || take.status === 'failed' || (take.asr && (take.asr.match === false || take.asr.error))).length;
+        narrationReviewSummary.textContent = state.narration.takes.length
+          ? `${state.narration.takes.length} lines · ${playable} playable · ${transcripts} transcribed${attention ? ` · ${attention} ${attention === 1 ? 'needs' : 'need'} attention` : ''}.`
+          : 'No takes yet.';
+      }
+    } catch (e) {
+      if (state.narration.project !== project) return;
+      state.narration.takes = [];
+      state.narration.takesLoaded = false;
+      state.narration.takesError = narrationErrorMessage(e && e.status, e && e.message);
+      renderNarrationTakes();
+      setNarrationWarning(state.narration.takesError);
+      if (narrationReviewSummary) narrationReviewSummary.textContent = narrationErrorMessage(e && e.status, e && e.message);
+    } finally {
+      state.narration.takesLoading = false;
+      updateNarrationUi();
+    }
+  };
+
+  const loadNarrationProject = async slug => {
+    const project = one(slug);
+    state.narration.project = project;
+    stopNarrationPolling();
+    state.narration.job = null;
+    state.narration.retryMode = false;
+    state.narration.takes = [];
+    state.narration.takesLoading = false;
+    state.narration.takesLoaded = false;
+    state.narration.takesError = '';
+    if (narrationConfirm) narrationConfirm.checked = false;
+    setNarrationWarning('');
+    setNarrationSourceWarning('');
+    if (narrationSource) narrationSource.value = '';
+    state.narration.source = '';
+    state.narration.sourceSnapshot = '';
+    state.narration.sourceRevision = '';
+    state.narration.sourceSaved = false;
+    state.narration.sourceUpdatedAt = '';
+    state.narration.segments = [];
+    clearNarrationAudio();
+    if (narrationLinesBox) narrationLinesBox.replaceChildren();
+    if (!project) {
+      if (narrationSource) narrationSource.value = '';
+      state.narration.source = '';
+      state.narration.sourceSnapshot = '';
+      state.narration.sourceRevision = '';
+      state.narration.sourceSaved = false;
+      state.narration.sourceUpdatedAt = '';
+      state.narration.segments = [];
+      if (narrationJobBox) narrationJobBox.hidden = true;
+      if (narrationStatus) narrationStatus.textContent = '';
+      if (narrationLog) {
+        narrationLog.hidden = true;
+        narrationLog.textContent = '';
+      }
+      if (narrationProgress) narrationProgress.hidden = true;
+      renderNarrationSegments();
+      updateNarrationUi();
+      return;
+    }
+    if (narrationProject) narrationProject.dataset.loading = '1';
+    updateNarrationUi();
+    try {
+      const data = await getJson(`${API.narration}?project=${encodeURIComponent(project)}`);
+      if (state.narration.project !== project) return;
+      const source = data && data.source && typeof data.source === 'object' ? data.source : null;
+      if (source) {
+        const text = String(source.text ?? '');
+        if (narrationSource) narrationSource.value = text;
+        state.narration.source = text;
+        state.narration.sourceSnapshot = text;
+        state.narration.sourceRevision = exact(source.revision);
+        state.narration.sourceSaved = source.saved === true;
+        state.narration.sourceUpdatedAt = exact(source.updatedAt);
+        state.narration.segments = Array.isArray(data.lines) ? data.lines : (Array.isArray(source.lines) ? source.lines : []);
+        if (!state.narration.sourceSaved) {
+          setNarrationSourceWarning('Existing narration lines were imported. Save the source before recording.');
+        }
+      } else {
+        if (narrationSource) narrationSource.value = '';
+        state.narration.source = '';
+        state.narration.sourceSnapshot = '';
+        state.narration.sourceRevision = '';
+        state.narration.sourceSaved = false;
+        state.narration.sourceUpdatedAt = '';
+        state.narration.segments = [];
+      }
+      renderNarrationSegments();
+      const status = data && data.status && typeof data.status === 'object' ? data.status : { status: 'idle' };
+      applyNarrationJob(status);
+      if (!source) setNarrationWarning('No source saved. Write the English narration source and save it before recording.');
+      const terminal = ['completed', 'failed', 'stopped', 'interrupted', 'orphaned'].includes(one(status.status));
+      if (!terminal) await loadNarrationTakes();
+    } catch (e) {
+      if (state.narration.project !== project) return;
+      setNarrationWarning(narrationErrorMessage(e && e.status, e && e.message));
+      applyNarrationJob({ status: 'idle' });
+    } finally {
+      if (narrationProject) delete narrationProject.dataset.loading;
+      updateNarrationUi();
+    }
+  };
+
+  const loadNarrationProjects = async () => {
+    if (!narrationProject) return;
+    state.narration.projectsFailed = false;
+    narrationProject.dataset.loading = '1';
+    updateNarrationUi();
+    setNarrationService('loading', 'Loading projects…');
+    try {
+      const data = await getJson(API.projects);
+      const projects = (Array.isArray(data.projects) ? data.projects : [])
+        .map(project => ({
+          slug: one(project && project.slug),
+          sentences: project && project.sentences,
+          sourceSaved: !!(project && project.sourceSaved)
+        }))
+        .filter(project => project.slug);
+      state.narration.projects = projects;
+      const previous = state.narration.project || narrationProject.value;
+      const options = [{ slug: '', label: 'Choose a project…' }];
+      for (const project of projects) {
+        const sentences = project.sentences == null ? null : Number(project.sentences);
+        options.push({
+          slug: project.slug,
+          label: Number.isFinite(sentences)
+            ? `${project.slug} — ${sentences} saved ${sentences === 1 ? 'line' : 'lines'}${project.sourceSaved ? '' : ' (unsaved preview)'}`
+            : project.slug
+        });
+      }
+      narrationProject.replaceChildren(...options.map(item => {
+        const option = document.createElement('option');
+        option.value = item.slug;
+        option.textContent = item.label;
+        return option;
+      }));
+      const wanted = projects.some(project => project.slug === previous)
+        ? previous
+        : projects.length === 1 ? projects[0].slug : '';
+      narrationProject.value = wanted;
+      if (!projects.length) {
+        setNarrationService('error', 'No video projects');
+        setNarrationWarning('Create a project folder under videos/ first.');
+        await loadNarrationProject('');
+      } else {
+        setNarrationService('ready', `${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`);
+        if (wanted) await loadNarrationProject(wanted);
+        else {
+          state.narration.project = '';
+          updateNarrationUi();
+        }
+      }
+    } catch (e) {
+      state.narration.projectsFailed = true;
+      setNarrationService('error', e && e.reachable === false ? 'Local launcher required' : 'Projects unavailable');
+      setNarrationWarning(narrationErrorMessage(e && e.status, e && e.message));
+      narrationProject.disabled = true;
+    } finally {
+      delete narrationProject.dataset.loading;
+      updateNarrationUi();
+    }
+  };
+
+  const postNarration = async (path, payload) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = await getSessionToken(attempt > 0);
+      let response;
+      try {
+        response = await fetch(path, {
+          method: 'POST',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'X-Composer-Token': token
+          },
+          body: JSON.stringify(payload)
+        });
+      } catch (e) {
+        throw new ApiError('Can’t reach the local launcher.', { status: 0, reachable: false });
+      }
+      const data = await readJsonResponse(response);
+      if (!response.ok) {
+        const failure = apiFailure(path, response.status, data);
+        if ((failure.status === 401 || failure.status === 403) && attempt === 0) {
+          state.sessionToken = '';
+          continue;
+        }
+        throw new ApiError(failure.message, failure);
+      }
+      if (!data || typeof data !== 'object') {
+        throw new ApiError('The local launcher returned an unexpected narration response.', { status: response.status, reachable: true });
+      }
+      state.sessionToken = token;
+      return data;
+    }
+    throw new ApiError('The local launcher rejected the narration session.', { status: 403, reachable: true });
+  };
+
+  const saveNarrationSource = async () => {
+    const project = narrationProject ? one(narrationProject.value) : '';
+    const text = narrationSourceText();
+    if (!project) {
+      setNarrationWarning('Choose a video project first.');
+      return;
+    }
+    if (!text.trim()) {
+      setNarrationSourceWarning('Write the English narration source first.');
+      if (narrationSource) narrationSource.focus();
+      return;
+    }
+    state.narration.saving = true;
+    setNarrationSourceWarning('');
+    setNarrationWarning('');
+    updateNarrationUi();
+    try {
+      const data = await postNarration(API.narrationSource, { project, text });
+      const source = data.source && typeof data.source === 'object' ? data.source : null;
+      if (!source) throw new ApiError('The local launcher returned an incomplete narration source.', { status: 200, reachable: true });
+      const savedText = String(source.text ?? text);
+      if (narrationSource) narrationSource.value = savedText;
+      state.narration.source = savedText;
+      state.narration.sourceSnapshot = savedText;
+      state.narration.sourceRevision = exact(source.revision);
+      state.narration.sourceSaved = source.saved === true;
+      state.narration.sourceUpdatedAt = exact(source.updatedAt);
+      state.narration.segments = Array.isArray(source.lines) ? source.lines : [];
+      state.narration.retryMode = false;
+      if (narrationConfirm) narrationConfirm.checked = false;
+      renderNarrationSegments();
+      await loadNarrationTakes();
+    } catch (e) {
+      setNarrationSourceWarning(narrationErrorMessage(e && e.status, e && e.message));
+    } finally {
+      state.narration.saving = false;
+      updateNarrationUi();
+    }
+  };
+
+  const stopNarration = async () => {
+    const project = state.narration.project;
+    if (!project || state.narration.stopping) return;
+    state.narration.stopping = true;
+    updateNarrationUi();
+    try {
+      const data = await postNarration(API.narrationStop, { project });
+      applyNarrationJob(data);
+      setNarrationWarning('');
+    } catch (e) {
+      setNarrationWarning(narrationErrorMessage(e && e.status, e && e.message));
+      pollNarration();
+    } finally {
+      state.narration.stopping = false;
+      updateNarrationUi();
+    }
+  };
+
+  const setNarrationRetryMode = value => {
+    if (value) {
+    const unfinished = state.narration.takesLoaded ? narrationUnfinishedIds() : [];
+      if (!unfinished.length) {
+        setNarrationWarning('There are no unfinished lines to retry.');
+        return;
+      }
+      state.narration.retryMode = true;
+    } else {
+      state.narration.retryMode = false;
+    }
+    if (narrationConfirm) narrationConfirm.checked = false;
+    setNarrationWarning('');
+    updateNarrationUi();
+  };
+
+  const submitNarration = async () => {
+    const project = narrationProject ? one(narrationProject.value) : '';
+    if (!project) {
+      setNarrationWarning('Choose a video project.');
+      return;
+    }
+    if (narrationSourceDirty()) {
+      setNarrationWarning('Save the English source before recording; the helper only reads the saved source.');
+      if (narrationSource) narrationSource.focus();
+      return;
+    }
+    if (!state.narration.sourceRevision) {
+      setNarrationWarning('Save the English source before recording.');
+      return;
+    }
+    const lines = state.narration.segments;
+    if (!lines.length) {
+      setNarrationWarning('The saved source has no lines.');
+      return;
+    }
+    const retryMode = !!state.narration.retryMode;
+    const onlyIds = retryMode ? narrationUnfinishedIds() : [];
+    const failedIds = retryMode ? narrationFailedIds().filter(id => onlyIds.includes(id)) : [];
+    if (retryMode && !onlyIds.length) {
+      setNarrationWarning('There are no unfinished lines to retry.');
+      return;
+    }
+    if (!narrationConfirm || !narrationConfirm.checked) {
+      setNarrationWarning('Tick the paid confirmation before starting narration.');
+      return;
+    }
+    const request = narrationRequest({
+      project,
+      lines,
+      voice: narrationVoiceValue(),
+      noAsr: !!(narrationNoAsr && narrationNoAsr.checked),
+      sourceRevision: state.narration.sourceRevision,
+      onlyIds,
+      retryIds: failedIds
+    });
+    request.confirm.sentences = onlyIds.length || lines.length;
+    state.narration.submitting = true;
+    setNarrationWarning('');
+    updateNarrationUi();
+    try {
+      const data = await postNarration(API.narration, request);
+      if (narrationConfirm) narrationConfirm.checked = false;
+      state.narration.retryMode = false;
+      applyNarrationJob(data);
+    } catch (e) {
+      setNarrationWarning(narrationErrorMessage(e && e.status, e && e.message));
+      if (e && (e.status === 409 || e.status === 500 || e.status === 0)) pollNarration();
+    } finally {
+      state.narration.submitting = false;
+      updateNarrationUi();
     }
   };
 
@@ -1596,6 +2636,111 @@ function init() {
 
   if (voiceRetry) voiceRetry.addEventListener('click', () => loadCatalog());
 
+  if (narrationSource) {
+    narrationSource.addEventListener('input', () => {
+      state.narration.retryMode = false;
+      if (narrationConfirm) narrationConfirm.checked = false;
+      setNarrationSourceWarning('');
+      updateNarrationUi();
+    });
+  }
+  if (narrationSave) narrationSave.addEventListener('click', saveNarrationSource);
+  if (narrationConfirm) narrationConfirm.addEventListener('change', () => updateNarrationUi());
+  if (narrationNoAsr) {
+    narrationNoAsr.addEventListener('change', () => {
+      state.narration.retryMode = false;
+      if (narrationConfirm) narrationConfirm.checked = false;
+      updateNarrationUi();
+    });
+  }
+  if (narrationVoice) {
+    narrationVoice.addEventListener('change', () => {
+      state.narration.retryMode = false;
+      if (narrationConfirm) narrationConfirm.checked = false;
+      updateNarrationUi();
+    });
+  }
+  if (narrationProject) {
+    narrationProject.addEventListener('change', () => {
+      const next = one(narrationProject.value);
+      if (next !== state.narration.project && narrationSourceDirty()) {
+        if (typeof confirm !== 'function' || !confirm('Discard unsaved narration source changes?')) {
+          narrationProject.value = state.narration.project;
+          return;
+        }
+      }
+      if (narrationConfirm) narrationConfirm.checked = false;
+      loadNarrationProject(next);
+    });
+  }
+  if (narrationRefresh) {
+    narrationRefresh.addEventListener('click', () => {
+      if (
+        narrationSourceDirty() &&
+        state.narration.project &&
+        typeof confirm === 'function' &&
+        !confirm('Discard unsaved narration source changes?')
+      ) {
+        return;
+      }
+      loadNarrationProjects();
+    });
+  }
+  if (narrationSubmit) narrationSubmit.addEventListener('click', submitNarration);
+  if (narrationStop) narrationStop.addEventListener('click', stopNarration);
+  if (narrationRetry) {
+    narrationRetry.addEventListener('click', () => setNarrationRetryMode(!state.narration.retryMode));
+  }
+  if (narrationTakesRefresh) narrationTakesRefresh.addEventListener('click', () => loadNarrationTakes());
+  if (narrationTakesBox) {
+    narrationTakesBox.addEventListener('click', event => {
+      const button = event.target && event.target.closest ? event.target.closest('[data-play-take]') : null;
+      if (!button) return;
+      playNarrationTake(one(button.dataset.playTake));
+    });
+  }
+  if (narrationAudio) {
+    narrationAudio.addEventListener('play', () => {
+      if (state.narration.currentLine) return;
+      const take = state.narration.takes.find(item => item.id === state.narration.loadedLine);
+      if (!take || !take.audio) return;
+      const position = state.narration.takes.findIndex(item => item.id === take.id) + 1;
+      state.narration.currentLine = take.id;
+      state.narration.currentWords = take.asr && Array.isArray(take.asr.words) ? take.asr.words : [];
+      state.narration.activeWord = -1;
+      updateNarrationTakeState();
+      if (narrationAudioLabel) {
+        narrationAudioLabel.textContent = `Playing line ${position} · ${narrationVoiceLabel(narrationVoiceValue())}`;
+      }
+    });
+    narrationAudio.addEventListener('timeupdate', highlightNarrationAudio);
+    narrationAudio.addEventListener('ended', () => {
+      const finished = state.narration.currentLine;
+      const position = state.narration.takes.findIndex(take => take.id === finished) + 1;
+      clearNarrationWordHighlight();
+      state.narration.currentLine = '';
+      state.narration.currentWords = [];
+      updateNarrationTakeState();
+      if (finished && narrationAudioLabel) narrationAudioLabel.textContent = `Finished line ${position}.`;
+    });
+    narrationAudio.addEventListener('error', () => {
+      const failed = state.narration.currentLine;
+      const position = state.narration.takes.findIndex(take => take.id === failed) + 1;
+      clearNarrationWordHighlight();
+      state.narration.currentLine = '';
+      state.narration.currentWords = [];
+      updateNarrationTakeState();
+      if (failed && narrationAudioLabel) {
+        narrationAudioLabel.textContent = `Could not load line ${position}. Refresh the takes.`;
+      }
+    });
+  }
+  window.addEventListener('beforeunload', event => {
+    if (!narrationSourceDirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
   if (saveButton) {
     saveButton.addEventListener('click', () => {
       const result = saveSavedSettings(storage, readValues(form, state));
@@ -1631,12 +2776,20 @@ function init() {
   });
 
   document.addEventListener('click', event => {
-    if (settings && settings.open && !settings.contains(event.target)) settings.open = false;
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    if (settings && settings.open && !settings.contains(event.target) && !path.includes(settings)) settings.open = false;
+    if (narrationPanel && narrationPanel.open && !narrationPanel.contains(event.target) && !path.includes(narrationPanel)) narrationPanel.open = false;
   });
 
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (discardDialog && discardDialog.open) return;
+    if (narrationPanel && narrationPanel.open) {
+      narrationPanel.open = false;
+      const summary = narrationPanel.querySelector('summary');
+      if (summary) summary.focus();
+      return;
+    }
     if (settings && settings.open) {
       settings.open = false;
       const summary = settings.querySelector('summary');
@@ -1649,7 +2802,9 @@ function init() {
   renderAttachments();
   if (stage && transcript && transcript.hidden) stage.scrollTop = 0;
   refresh();
+  renderNarrationVoices([]);
   loadCatalog();
+  loadNarrationProjects();
 }
 
 if (typeof document !== 'undefined') init();

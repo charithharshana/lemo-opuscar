@@ -111,9 +111,138 @@ class ComposerHandler(Handler):
             return self._json(200, payload)
         if route == '/api/composer/session':
             return self._json(200, {'token': api.session_token})
+        if route == '/api/composer/projects':
+            try:
+                payload = api.list_projects()
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'video projects are unavailable'})
+            return self._json(200, payload)
+        if route == '/api/composer/narration':
+            try:
+                project = composer_api.parse_narration_project_query(
+                    urllib.parse.urlsplit(self.path).query
+                )
+                payload = api.narration_payload(project)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'narration is unavailable'})
+            return self._json(200, payload)
+        if route == '/api/composer/narration/status':
+            try:
+                project = composer_api.parse_narration_project_query(
+                    urllib.parse.urlsplit(self.path).query
+                )
+                payload = api.narration_status(project)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'narration status is unavailable'})
+            return self._json(200, payload)
+        if route == '/api/composer/narration/takes':
+            try:
+                project = composer_api.parse_narration_project_query(
+                    urllib.parse.urlsplit(self.path).query
+                )
+                payload = api.narration_takes(project)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'narration takes are unavailable'})
+            return self._json(200, payload)
+        if route == '/api/composer/narration/audio':
+            try:
+                project, line_id = composer_api.parse_narration_audio_query(
+                    urllib.parse.urlsplit(self.path).query
+                )
+                path, size = api.open_narration_audio(project, line_id)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'narration audio is unavailable'})
+            return self._send_audio(path, size)
         if route == '/api/composer/attachments':
             return self._json(405, {'error': 'method not allowed'})
         return self._json(404, {'error': 'not found'})
+
+    def _send_audio(self, path, size):
+        start = 0
+        end = size - 1
+        status = 200
+        rng = (self.headers.get('Range') or '').strip()
+        if rng:
+            match = re.match(r'bytes=(\d*)-(\d*)$', rng)
+            if not match:
+                return self._json(416, {'error': 'range is invalid'})
+            first, last = match.group(1), match.group(2)
+            if first:
+                start = int(first)
+                end = int(last) if last else size - 1
+            elif last:
+                start = max(0, size - int(last))
+            else:
+                return self._json(416, {'error': 'range is invalid'})
+            if start >= size or start > end:
+                return self._json(416, {'error': 'range is invalid'})
+            end = min(end, size - 1)
+            status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header('Content-Type', 'audio/wav')
+        self.send_header('Content-Length', str(length))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if status == 206:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        remaining = length
+        try:
+            with open(path, 'rb') as stream:
+                stream.seek(start)
+                while remaining > 0:
+                    chunk = stream.read(min(1 << 16, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def _read_json_body(self, limit):
+        media_type = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+        if media_type != 'application/json':
+            raise composer_api.NarrationError('content type must be application/json', 415)
+        if self.headers.get('Transfer-Encoding') is not None:
+            raise composer_api.NarrationError('content length is required', 411)
+        lengths = self.headers.get_all('Content-Length') or []
+        if not lengths:
+            raise composer_api.NarrationError('content length is required', 411)
+        if len(lengths) != 1:
+            raise composer_api.NarrationError('content length is invalid', 400)
+        try:
+            length = int(lengths[0])
+        except (TypeError, ValueError):
+            raise composer_api.NarrationError('content length is invalid', 400) from None
+        if length <= 0:
+            raise composer_api.NarrationError('request body is empty', 400)
+        if length > limit:
+            raise composer_api.NarrationError('request body is too large', 413)
+        try:
+            body = self.rfile.read(length)
+        except OSError:
+            raise composer_api.NarrationError('request body is invalid', 400) from None
+        if len(body) != length:
+            raise composer_api.NarrationError('request body ended early', 400)
+        try:
+            payload = json.loads(body.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            raise composer_api.NarrationError('request body is not valid JSON', 400) from None
+        if not isinstance(payload, dict):
+            raise composer_api.NarrationError('request body must be a JSON object', 400)
+        return payload
 
     def do_POST(self):
         route = self._composer_route()
@@ -122,7 +251,12 @@ class ComposerHandler(Handler):
             return
         api = getattr(self.server, 'composer_api', None)
         if api is None: return self._json(404, {'error': 'composer API is unavailable'})
-        if route != '/api/composer/attachments':
+        if route not in (
+            '/api/composer/attachments',
+            '/api/composer/narration',
+            '/api/composer/narration/source',
+            '/api/composer/narration/stop',
+        ):
             return self._json(405, {'error': 'method not allowed'})
         if not composer_api.host_header_allowed(self.headers.get('Host'), self.server.server_port):
             return self._json(403, {'error': 'composer API is local-only'})
@@ -136,6 +270,33 @@ class ComposerHandler(Handler):
         except TypeError:
             token_ok = False
         if not token_ok: return self._json(403, {'error': 'composer token is invalid'})
+        if route == '/api/composer/narration':
+            try:
+                payload = self._read_json_body(composer_api.NARRATION_BODY_LIMIT)
+                result = api.start_narration(payload)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'could not start the narration job'})
+            return self._json(202, result)
+        if route == '/api/composer/narration/source':
+            try:
+                payload = self._read_json_body(composer_api.NARRATION_BODY_LIMIT)
+                result = api.save_narration_source(payload)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'could not save the narration source'})
+            return self._json(200, result)
+        if route == '/api/composer/narration/stop':
+            try:
+                payload = self._read_json_body(composer_api.NARRATION_BODY_LIMIT)
+                result = api.stop_narration(payload.get('project'))
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'could not stop the narration job'})
+            return self._json(200, result)
         media_type = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
         if media_type != 'application/octet-stream':
             return self._json(415, {'error': 'content type must be application/octet-stream'})
