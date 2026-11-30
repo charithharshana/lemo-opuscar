@@ -32,19 +32,43 @@ NARRATION_STYLE = '''
 .cp-narration-badge[data-state="error"] { color: var(--cp-bad); }
 .cp-narration-body { padding: 0 18px 18px; }
 .cp-narration-body > .cp-panel-sub { max-width: 100ch; }
-.cp-narration-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
+.cp-narration-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .cp-narration-setup-main, .cp-narration-controls { min-width: 0; }
-.cp-narration-controls > .cp-narration-subtitle { margin: 0 0 9px; }
 #narration-panel .cp-help,
 #narration-panel .cp-mini,
 #narration-panel .cp-save,
 #narration-panel .cp-check,
 #narration-panel .cp-label { font-size: 0.75rem; }
-.cp-narration-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.cp-narration-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 18px; margin: 2px 0 7px; padding: 0 0 11px; border-bottom: 1px solid var(--cp-rule); }
+.cp-narration-toolbar-title { display: flex; flex-direction: column; gap: 1px; min-width: 140px; }
+.cp-narration-toolbar-title .cp-narration-subtitle { margin: 0; }
+.cp-narration-toolbar-count { margin: 0; color: var(--cp-muted); font-size: 0.72rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.cp-narration-toolbar-group { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
+.cp-narration-toolbar-translate { margin-left: auto; }
+.cp-narration-toolbar .cp-field { flex: 0 1 auto; gap: 3px; }
+#narration-panel .cp-narration-toolbar .cp-label { color: var(--cp-muted); font-size: 0.7rem; }
+.cp-narration-toolbar .cp-field select { height: 34px; font-size: 0.78rem; }
+.cp-narration-toolbar-project #narration-project { max-width: 230px; }
+.cp-narration-toolbar-project #narration-voice { max-width: 210px; }
+.cp-narration-toolbar-translate #narration-translate-model { max-width: 190px; }
+.cp-narration-toolbar-translate #narration-translate-language { width: 94px; }
+.cp-narration-toolbar-help { margin: -1px 0 5px; }
+.cp-narration-toolbar-help span + span::before { content: " · "; color: var(--cp-faint); }
+.cp-narration-translation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cp-narration-translation-actions .cp-save,
+.cp-narration-translation-actions .cp-mini { min-height: 34px; }
+.cp-narration-translation-status { min-height: 1.35em; margin: 1px 0 4px; color: var(--cp-muted); font-size: 0.75rem; }
+.cp-narration-translation-status[data-state="error"] { color: var(--cp-bad); }
+.cp-narration-translation-status[data-state="ready"] { color: var(--cp-ok); }
+.cp-narration-translation-status[data-state="dirty"] { color: var(--cp-ink-2); font-weight: 600; }
+.cp-narration-audio-bar { display: grid; gap: 3px; margin: 10px 0 0; padding: 9px 12px 7px; border: 1px solid var(--cp-rule); border-radius: 12px; background: var(--cp-fill-2); }
+.cp-narration-audio { display: block; width: 100%; height: 40px; margin: 0; }
+.cp-narration-audio-label { min-height: 1.35em; margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
+.cp-narration-source-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 12px; }
+.cp-narration-source, .cp-narration-translation { min-width: 0; }
 .cp-narration-lines-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 14px 0 7px; }
 .cp-narration-subtitle { margin: 0; font-size: 14px; }
 .cp-narration-lines-head #narration-save { margin-left: auto; }
-.cp-narration-field-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .cp-narration-source textarea { display: block; width: 100%; min-height: 148px; max-height: 320px; padding: 10px 12px; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); color: var(--cp-ink); font-size: 0.86rem; line-height: 1.55; resize: vertical; }
 .cp-narration-source textarea::placeholder { color: var(--cp-faint); opacity: 1; }
 .cp-narration-source textarea:focus-visible { outline: 2px solid var(--cp-ink); outline-offset: 1px; }
@@ -55,19 +79,11 @@ NARRATION_STYLE = '''
 .cp-narration-source-status[data-state="saved"] { color: var(--cp-ok); }
 .cp-narration-source-status[data-state="dirty"] { color: var(--cp-ink-2); font-weight: 600; }
 .cp-narration-source-status[data-state="error"] { color: var(--cp-bad); }
-.cp-narration-source-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.cp-narration-source, .cp-narration-translation { min-width: 0; }
-.cp-narration-translation-tools { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--cp-rule); }
-.cp-narration-translation-tools .cp-field { flex: 1 1 160px; }
-.cp-narration-translation-tools .cp-narration-translation-field-language { flex: 0 1 120px; }
-.cp-narration-translation-actions { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 8px; }
-.cp-narration-translation-actions .cp-save { min-height: 34px; }
-.cp-narration-translation-status { min-height: 1.35em; margin: 6px 0 0; color: var(--cp-muted); font-size: 0.75rem; }
-.cp-narration-translation-status[data-state="error"] { color: var(--cp-bad); }
-.cp-narration-translation-status[data-state="ready"] { color: var(--cp-ok); }
-.cp-narration-translation-output { min-height: 148px; max-height: 320px; padding: 12px; overflow: auto; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); }
+.cp-narration-translation-output { min-height: 0; max-height: 320px; padding: 12px; overflow: auto; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); }
+.cp-narration-translation-output[data-empty="true"] { padding: 15px; border-style: dashed; }
+.cp-narration-translation-output[data-empty="false"] { min-height: 148px; }
 .cp-narration-translation-text { margin: 0; color: var(--cp-ink); font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); font-size: 0.92rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.cp-narration-translation-empty { margin: 0; color: var(--cp-muted); font-size: 0.78rem; line-height: 1.5; }
+.cp-narration-translation-empty { max-width: 34ch; margin: 0; color: var(--cp-muted); font-size: 0.78rem; line-height: 1.55; }
 .cp-narration-segments { margin: 6px 0 0; }
 .cp-narration-segments summary { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; }
 .cp-narration-segments summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 3px solid transparent; border-bottom: 3px solid transparent; border-left: 4px solid currentColor; transition: transform 140ms ease; }
@@ -80,9 +96,19 @@ NARRATION_STYLE = '''
 .cp-narration-line-text { margin: 0; color: var(--cp-ink-2); font-size: 0.76rem; line-height: 1.5; overflow-wrap: anywhere; }
 .cp-narration-paid { margin: 12px 0 5px; color: var(--cp-ink-2); font-size: 0.77rem; }
 .cp-narration-confirm { margin: 5px 0 10px; }
+.cp-narration-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 18px; align-items: start; padding: 13px 16px; border: 1px solid var(--cp-rule); border-radius: 14px; background: var(--cp-fill-2); }
+.cp-narration-controls-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.cp-narration-controls-head .cp-narration-subtitle { margin: 0; }
+.cp-narration-controls-head #narration-count { margin: 0; }
+.cp-narration-controls-body { display: flex; grid-column: 1 / -1; align-items: flex-start; flex-wrap: wrap; gap: 8px 18px; }
+.cp-narration-controls-body .cp-narration-paid { margin: 0; }
+.cp-narration-controls-body .cp-narration-confirm { flex: 1 1 360px; margin: 0; }
+.cp-narration-controls .cp-narration-actions { grid-column: 2; grid-row: 1; align-self: center; justify-self: end; }
+.cp-narration-recording-help { grid-column: 1 / -1; max-width: 100ch; margin: 0; }
+.cp-narration-controls .cp-warn { grid-column: 1 / -1; }
 .cp-narration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .cp-narration-actions .cp-save { min-height: 34px; }
-.cp-narration-job { margin-top: 12px; }
+.cp-narration-job { grid-column: 1 / -1; margin-top: 0; }
 .cp-narration-progress { width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--cp-fill); accent-color: var(--cp-ink); }
 .cp-narration-progress::-webkit-progress-bar { background: var(--cp-fill); }
 .cp-narration-progress::-webkit-progress-value { background: var(--cp-ink); }
@@ -104,9 +130,6 @@ NARRATION_STYLE = '''
 .cp-narration-review[hidden] { display: none; }
 .cp-narration-review-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 7px; }
 .cp-narration-review-summary { margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
-.cp-narration-audio-slot { padding: 2px 0 4px; }
-.cp-narration-audio { display: block; width: 100%; height: 40px; margin: 0 0 6px; }
-.cp-narration-audio-label { min-height: 1.35em; margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
 .cp-narration-takes { display: grid; gap: 0; max-height: 340px; margin: 7px 0 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
 .cp-take { padding: 8px 10px; border: 0; border-top: 1px solid var(--cp-rule); border-radius: 0; background: transparent; }
 .cp-take:first-child { border-top: 0; padding-top: 0; }
@@ -128,17 +151,15 @@ NARRATION_STYLE = '''
 .cp-word { border-radius: 3px; }
 .cp-word.is-active { background: var(--cp-ink); color: var(--cp-bg); }
 .cp-take-empty { color: var(--cp-muted); font-size: 0.75rem; font-style: italic; }
-@media (min-width: 1500px) {
+@media (min-width: 1000px) {
   .cp-narration-source-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (min-width: 1200px) {
   .cp-narration-summary { padding-inline: 28px; }
   .cp-narration-body { padding: 0 28px 28px; }
-  .cp-narration-setup { grid-template-columns: minmax(0, 1.5fr) minmax(340px, 0.65fr); gap: 28px; }
   .cp-narration-review-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; }
   .cp-narration-review-summary { justify-self: start; }
   #narration-takes-refresh { justify-self: end; }
-  .cp-narration-audio-slot { padding-bottom: 10px; border-bottom: 1px solid var(--cp-rule); }
   .cp-narration-audio { height: 44px; }
   .cp-narration-takes { max-height: 460px; margin-top: 12px; }
   .cp-take { padding: 10px 12px; }
@@ -147,6 +168,16 @@ NARRATION_STYLE = '''
   .cp-take-script { padding-right: 28px; }
   .cp-take-heard { border-left: 1px solid var(--cp-rule); padding-left: 28px; }
   .cp-take-script, .cp-take-heard { font-size: 0.875rem; line-height: 1.6; }
+}
+@media (max-width: 1180px) {
+  .cp-narration-toolbar-title { margin-right: 0; }
+  .cp-narration-toolbar-project { flex: 1 1 auto; }
+  .cp-narration-toolbar-translate { flex: 1 1 100%; margin-left: 0; }
+  .cp-narration-toolbar .cp-field { flex: 1 1 150px; }
+  .cp-narration-toolbar-project #narration-project,
+  .cp-narration-toolbar-project #narration-voice,
+  .cp-narration-toolbar-translate #narration-translate-model { max-width: none; }
+  .cp-narration-toolbar-translate #narration-translate-language { width: auto; }
 }
 @media (pointer: coarse) {
   #narration-panel .cp-mini,
@@ -158,7 +189,6 @@ NARRATION_STYLE = '''
   #narration-source { font-size: 1rem; }
 }
 @media (max-width: 639px), (max-height: 720px) and (max-width: 1024px) {
-  .cp-narration-grid { grid-template-columns: minmax(0, 1fr); }
   .cp-take-grid { grid-template-columns: minmax(0, 1fr); }
   #narration-source { min-height: 132px; font-size: 1rem; }
   .cp-narration-actions .cp-save, .cp-take-play, .cp-narration-segments summary { min-height: 40px; }
@@ -167,11 +197,15 @@ NARRATION_STYLE = '''
   #narration-panel .cp-narration-audio { min-height: 40px; }
   .cp-narration-lines, .cp-narration-takes { max-height: none; overflow: visible; }
   .cp-narration-translation-output { max-height: none; }
-  .cp-narration-translation-tools .cp-field { flex-basis: 100%; }
-  .cp-narration-translation-actions { width: 100%; }
-  .cp-narration-translation-actions .cp-save, .cp-narration-translation-actions .cp-mini { min-height: 40px; }
+  .cp-narration-controls { grid-template-columns: minmax(0, 1fr); }
+  .cp-narration-controls .cp-narration-actions { grid-column: 1; grid-row: auto; justify-self: start; }
   .cp-narration-summary { padding-inline: 16px; }
   .cp-narration-body { padding-inline: 16px; }
+}
+@media (max-width: 639px) {
+  .cp-narration-toolbar .cp-field { flex-basis: 100%; }
+  .cp-narration-translation-actions { width: 100%; }
+  .cp-narration-translation-actions .cp-save, .cp-narration-translation-actions .cp-mini { min-height: 40px; }
 }
 '''
 
@@ -441,24 +475,54 @@ def render(styles):
         <p class="cp-panel-sub">Edit the English narration source, save it, then record. The launcher groups sentences into natural TTS lines, sends them serially through AI33 with a short throttle, and runs local Whisper afterwards. Sinhala translation runs through the local launcher's A6 adapter and stays in this browser session. This page never receives the AI33 or A6 token.</p>
         <div class="cp-narration-setup">
           <div class="cp-narration-setup-main">
-            <div class="cp-narration-grid">
-              <div class="cp-field">
-                <label class="cp-label" for="narration-project">Video project</label>
-                <select id="narration-project" aria-describedby="narration-project-help">
-                  <option value="">Loading projects…</option>
-                </select>
-                <div class="cp-narration-field-actions">
-                  <button class="cp-mini" id="narration-refresh" type="button">Refresh projects</button>
+            <div class="cp-narration-toolbar" role="group" aria-label="Sentence lines and Sinhala translation">
+              <div class="cp-narration-toolbar-title">
+                <h3 class="cp-narration-subtitle">Sentence lines</h3>
+                <p class="cp-narration-toolbar-count" id="narration-toolbar-count">Loading lines…</p>
+              </div>
+              <div class="cp-narration-toolbar-group cp-narration-toolbar-project">
+                <div class="cp-field">
+                  <label class="cp-label" for="narration-project">Video project</label>
+                  <select id="narration-project" aria-describedby="narration-project-help">
+                    <option value="">Loading projects…</option>
+                  </select>
                 </div>
-                <p class="cp-help" id="narration-project-help">Only safe project folders under videos/ are listed. The launcher writes only to that project's voice/ directory.</p>
+                <button class="cp-mini" id="narration-refresh" type="button" aria-describedby="narration-project-help">Refresh projects</button>
+                <div class="cp-field">
+                  <label class="cp-label" for="narration-voice">Voice</label>
+                  <select id="narration-voice" aria-describedby="narration-voice-help">
+                    <option value="clone_2698781" data-name="Aaron Ralby" selected>Aaron Ralby — clone_2698781</option>
+                  </select>
+                </div>
               </div>
-              <div class="cp-field">
-                <label class="cp-label" for="narration-voice">Voice</label>
-                <select id="narration-voice" aria-describedby="narration-voice-help">
-                  <option value="clone_2698781" data-name="Aaron Ralby" selected>Aaron Ralby — clone_2698781</option>
-                </select>
-                <p class="cp-help" id="narration-voice-help">Aaron Ralby (clone_2698781) is the verified default. One voice per job; the helper receives the exact name and id.</p>
+              <div class="cp-narration-toolbar-group cp-narration-toolbar-translate" role="group" aria-label="Sinhala translation controls">
+                <div class="cp-field">
+                  <label class="cp-label" for="narration-translate-model">Translation model</label>
+                  <select id="narration-translate-model" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                    <option value="">Checking A6 models…</option>
+                  </select>
+                </div>
+                <div class="cp-field cp-narration-translation-field-language">
+                  <label class="cp-label" for="narration-translate-language">Language</label>
+                  <select id="narration-translate-language" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                    <option value="si" selected>Sinhala</option>
+                  </select>
+                </div>
+                <div class="cp-narration-translation-actions">
+                  <button class="cp-save" id="narration-translate" type="button" disabled>Translate</button>
+                  <button class="cp-mini" id="narration-translate-refresh" type="button" disabled>Refresh models</button>
+                </div>
               </div>
+            </div>
+            <p class="cp-help cp-narration-toolbar-help">
+              <span id="narration-project-help">Projects are safe folders under videos/; only the selected project's voice/ directory is written.</span>
+              <span id="narration-voice-help">Default voice: Aaron Ralby (clone_2698781).</span>
+            </p>
+            <p class="cp-narration-translation-status" id="narration-translate-status" role="status" aria-live="polite">Checking A6 translation…</p>
+            <p class="cp-help" id="narration-translate-help">Sinhala only. The translation is view-only, stays in this browser session, and is never saved or sent to narration.</p>
+            <div class="cp-narration-audio-bar" id="narration-audio-bar" hidden>
+              <audio class="cp-narration-audio" id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden></audio>
+              <p class="cp-narration-audio-label" id="narration-audio-label" role="status" aria-live="polite">Choose a line to play.</p>
             </div>
             <div class="cp-narration-source-pair">
               <div class="cp-narration-source">
@@ -474,34 +538,14 @@ def render(styles):
                   <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
                 </div>
                 <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
-                <div class="cp-narration-translation-tools" aria-label="Sinhala translation controls">
-                  <div class="cp-field">
-                    <label class="cp-label" for="narration-translate-model">Translation model</label>
-                    <select id="narration-translate-model" aria-describedby="narration-translate-status narration-translate-help" disabled>
-                      <option value="">Checking A6 models…</option>
-                    </select>
-                  </div>
-                  <div class="cp-field cp-narration-translation-field-language">
-                    <label class="cp-label" for="narration-translate-language">Language</label>
-                    <select id="narration-translate-language" aria-describedby="narration-translate-status narration-translate-help" disabled>
-                      <option value="si" selected>Sinhala</option>
-                    </select>
-                  </div>
-                  <div class="cp-narration-translation-actions">
-                    <button class="cp-save" id="narration-translate" type="button" disabled>Translate</button>
-                    <button class="cp-mini" id="narration-translate-refresh" type="button" disabled>Refresh models</button>
-                  </div>
-                </div>
-                <p class="cp-narration-translation-status" id="narration-translate-status" role="status" aria-live="polite">Checking A6 translation…</p>
-                <p class="cp-help" id="narration-translate-help">Sinhala only. The translation is view-only, stays in this browser session, and is never saved or sent to narration.</p>
               </div>
               <div class="cp-narration-translation" id="narration-translation">
                 <div class="cp-narration-lines-head">
                   <h3 class="cp-narration-subtitle">Sinhala translation</h3>
                   <p class="cp-narration-source-status" id="narration-translation-state" role="status" aria-live="polite">Not translated yet.</p>
                 </div>
-                <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false">
-                  <p class="cp-narration-translation-empty" id="narration-translation-empty">Translate the English source to see Sinhala here. View only; session only; not saved.</p>
+                <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false" data-empty="true">
+                  <p class="cp-narration-translation-empty" id="narration-translation-empty">No translation yet. Use Translate in the toolbar to preview Sinhala here. View only; session only; not saved.</p>
                   <pre class="cp-narration-translation-text" id="narration-translation-text" lang="si" tabindex="0" aria-label="Translated Sinhala text" hidden></pre>
                 </div>
               </div>
@@ -512,21 +556,25 @@ def render(styles):
             </details>
           </div>
           <div class="cp-narration-controls">
-            <h3 class="cp-narration-subtitle">Recording</h3>
-            <p class="cp-help" id="narration-count" role="status" aria-live="polite">Checking saved source…</p>
-            <p class="cp-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
-            <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
-            <p class="cp-warn" id="narration-warning" role="status" aria-live="polite" hidden></p>
-            <p class="cp-narration-paid" id="narration-paid" role="status" aria-live="polite">Choose a project and save an English source.</p>
-            <label class="cp-check cp-narration-confirm" for="narration-confirm">
-              <input id="narration-confirm" type="checkbox">
-              <span>I approve up to <strong id="narration-paid-count">0</strong> paid AI33 line <span id="narration-paid-noun">requests</span> with <strong id="narration-paid-voice">Aaron Ralby (clone_2698781)</strong>.</span>
-            </label>
+            <div class="cp-narration-controls-head">
+              <h3 class="cp-narration-subtitle">Recording</h3>
+              <p class="cp-help" id="narration-count" role="status" aria-live="polite">Checking saved source…</p>
+            </div>
+            <div class="cp-narration-controls-body">
+              <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
+              <p class="cp-narration-paid" id="narration-paid" role="status" aria-live="polite">Choose a project and save an English source.</p>
+              <label class="cp-check cp-narration-confirm" for="narration-confirm">
+                <input id="narration-confirm" type="checkbox">
+                <span>I approve up to <strong id="narration-paid-count">0</strong> paid AI33 line <span id="narration-paid-noun">requests</span> with <strong id="narration-paid-voice">Aaron Ralby (clone_2698781)</strong>.</span>
+              </label>
+            </div>
             <div class="cp-narration-actions">
               <button class="cp-save" id="narration-submit" type="button" disabled>Generate narration</button>
               <button class="cp-mini" id="narration-stop" type="button" hidden>Stop after current line</button>
               <button class="cp-mini" id="narration-retry" type="button" hidden>Retry unfinished</button>
             </div>
+            <p class="cp-help cp-narration-recording-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
+            <p class="cp-warn" id="narration-warning" role="status" aria-live="polite" hidden></p>
             <div class="cp-narration-job" id="narration-job" hidden>
               <p class="cp-status" id="narration-status" role="status" aria-live="polite"></p>
               <progress class="cp-narration-progress" id="narration-progress" max="1" value="0" aria-label="Narration job progress" hidden></progress>
@@ -539,10 +587,6 @@ def render(styles):
             <h3 class="cp-narration-subtitle" id="narration-review-title">Listen and compare</h3>
             <p class="cp-narration-review-summary" id="narration-review-summary" role="status" aria-live="polite">No takes yet.</p>
             <button class="cp-mini" id="narration-takes-refresh" type="button">Refresh takes</button>
-          </div>
-          <div class="cp-narration-audio-slot">
-            <audio class="cp-narration-audio" id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden></audio>
-            <p class="cp-narration-audio-label" id="narration-audio-label" role="status" aria-live="polite">Choose a line to play.</p>
           </div>
           <ol class="cp-narration-takes" id="narration-takes" aria-label="Narration takes"></ol>
         </section>

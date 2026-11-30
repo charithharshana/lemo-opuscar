@@ -933,8 +933,10 @@ function init() {
   const narrationReviewSummary = byId('narration-review-summary');
   const narrationTakesRefresh = byId('narration-takes-refresh');
   const narrationAudio = byId('narration-audio');
+  const narrationAudioBar = byId('narration-audio-bar');
   const narrationAudioLabel = byId('narration-audio-label');
   const narrationTakesBox = byId('narration-takes');
+  const narrationToolbarCount = byId('narration-toolbar-count');
   const narrationTranslateModel = byId('narration-translate-model');
   const narrationTranslateLanguage = byId('narration-translate-language');
   const narrationTranslate = byId('narration-translate');
@@ -1379,6 +1381,7 @@ function init() {
     }
     if (narrationTranslationEmpty) narrationTranslationEmpty.hidden = hasOutput;
     if (narrationTranslationOutput) {
+      narrationTranslationOutput.dataset.empty = hasOutput ? 'false' : 'true';
       narrationTranslationOutput.setAttribute('aria-busy', translation.busy ? 'true' : 'false');
     }
     if (narrationTranslationState) {
@@ -1608,8 +1611,12 @@ function init() {
       narrationSourceStatus.dataset.state = kind;
     }
     if (narrationSegmentsDetails) narrationSegmentsDetails.hidden = count === 0;
+    const lineSummary = count
+      ? `${count} ${count === 1 ? 'line' : 'lines'} · ${words} ${words === 1 ? 'word' : 'words'} · ~${formatNarrationClock(narrationEstimateSeconds(words))}`
+      : loadingProject ? 'Loading lines…' : 'No saved lines yet';
+    if (narrationToolbarCount) narrationToolbarCount.textContent = lineSummary;
     if (narrationSegmentsSummary) {
-      narrationSegmentsSummary.textContent = `${count} ${count === 1 ? 'line' : 'lines'} · ${words} ${words === 1 ? 'word' : 'words'} · ~${formatNarrationClock(narrationEstimateSeconds(words))}${dirty ? ' · saved preview' : ''}`;
+      narrationSegmentsSummary.textContent = `${lineSummary}${dirty ? ' · source changed' : ''}`;
     }
     if (narrationCount) {
       let text = '';
@@ -1661,6 +1668,9 @@ function init() {
     }
     if (narrationReview) {
       narrationReview.hidden = !state.narration.takes.length;
+    }
+    if (narrationAudioBar) {
+      narrationAudioBar.hidden = !state.narration.takes.some(take => take.audio);
     }
     if (narrationNoAsr) narrationNoAsr.disabled = busy;
     if (narrationConfirm) narrationConfirm.disabled = busy;

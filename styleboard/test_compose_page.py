@@ -277,6 +277,25 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('Loading saved source', self.html)
         self.assertNotIn('No source saved.', self.html)
 
+    def test_sentence_lines_toolbar_holds_the_translation_controls(self):
+        start = self.html.index('<div class="cp-narration-toolbar"')
+        end = self.html.index('<p class="cp-help cp-narration-toolbar-help">', start)
+        toolbar = self.html[start:end]
+        for needle in (
+            '>Sentence lines<',
+            'id="narration-toolbar-count"',
+            'id="narration-project"',
+            'id="narration-refresh"',
+            'id="narration-voice"',
+            'id="narration-translate-model"',
+            'id="narration-translate-language"',
+            'id="narration-translate"',
+            'id="narration-translate-refresh"',
+        ):
+            self.assertIn(needle, toolbar)
+        self.assertLess(self.html.index('id="narration-audio-bar"'), self.html.index('class="cp-narration-source-pair"'))
+        self.assertLess(self.html.index('class="cp-narration-source-pair"'), self.html.index('class="cp-narration-controls"'))
+
     def test_no_paid_provider_hosts_or_generation_endpoints(self):
         for needle in ('api.a6api', 'media.a6api', 'api.ai33', 'images/generations', 'text-to-speech'):
             self.assertNotIn(needle, self.html.lower())
