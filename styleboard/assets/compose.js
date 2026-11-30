@@ -31,7 +31,9 @@ export const API = Object.freeze({
   narrationSource: '/api/composer/narration/source',
   narrationStop: '/api/composer/narration/stop',
   narrationTakes: '/api/composer/narration/takes',
-  narrationAudio: '/api/composer/narration/audio'
+  narrationAudio: '/api/composer/narration/audio',
+  narrationTranslation: '/api/composer/narration/translation',
+  narrationTranslate: '/api/composer/narration/translate'
 });
 
 const SETTING_ENUMS = {
@@ -440,6 +442,13 @@ export function narrationSentenceCount(lines = []) {
   return (Array.isArray(lines) ? lines : []).filter(line => line && exact(line.text)).length;
 }
 
+export function narrationImportedText(lines = []) {
+  return (Array.isArray(lines) ? lines : [])
+    .map(line => exact(line && line.text))
+    .filter(Boolean)
+    .join(' ');
+}
+
 export function narrationPaidText(count, voice = {}) {
   const n = Math.max(0, Number(count) || 0);
   return `${n} ${n === 1 ? 'line' : 'lines'} · ${narrationVoiceLabel(voice)}`;
@@ -547,6 +556,18 @@ export function narrationErrorMessage(status, error = '') {
   if (status === 503) return error || 'The video-production narration helper is unavailable.';
   if (status === 400) return error || 'The local launcher rejected the narration request.';
   return error || `Narration request failed (HTTP ${status}).`;
+}
+
+export function translationErrorMessage(error = {}) {
+  const status = Number(error && error.status) || 0;
+  const message = exact(error && error.message);
+  if (status === 0) return 'The local launcher is required for A6 translation. Start it and retry.';
+  if (status === 401 || status === 403) return 'The local launcher rejected the translation session. Retry to get a new session.';
+  if (status === 404) return 'This local launcher has no A6 translation endpoint. Restart the current launcher.';
+  if (status === 502 || status === 503 || status === 504) {
+    return message || 'A6 translation is unavailable.';
+  }
+  return message || `Translation request failed (HTTP ${status}).`;
 }
 
 function settingsEnum(key, value) {
@@ -914,6 +935,15 @@ function init() {
   const narrationAudio = byId('narration-audio');
   const narrationAudioLabel = byId('narration-audio-label');
   const narrationTakesBox = byId('narration-takes');
+  const narrationTranslateModel = byId('narration-translate-model');
+  const narrationTranslateLanguage = byId('narration-translate-language');
+  const narrationTranslate = byId('narration-translate');
+  const narrationTranslateRefresh = byId('narration-translate-refresh');
+  const narrationTranslateStatus = byId('narration-translate-status');
+  const narrationTranslationState = byId('narration-translation-state');
+  const narrationTranslationOutput = byId('narration-translation-output');
+  const narrationTranslationEmpty = byId('narration-translation-empty');
+  const narrationTranslationText = byId('narration-translation-text');
   const ideas = document.querySelectorAll('[data-idea]');
 
   let storage = null;
@@ -962,6 +992,7 @@ function init() {
       sourceRevision: '',
       sourceSaved: false,
       sourceUpdatedAt: '',
+      sourceLoadError: '',
       segments: [],
       takes: [],
       takesLoading: false,
@@ -972,7 +1003,23 @@ function init() {
       currentWords: [],
       activeWord: -1,
       retryMode: false,
-      rowId: 0
+      rowId: 0,
+      translation: {
+        available: false,
+        checked: false,
+        loading: false,
+        models: [],
+        model: '',
+        language: 'si',
+        error: '',
+        busy: false,
+        output: '',
+        outputModel: '',
+        outputModelName: '',
+        outputSource: '',
+        stale: false,
+        requestId: 0
+      }
     }
   };
 
@@ -1275,6 +1322,223 @@ function init() {
     narrationSourceWarning.textContent = text || '';
   };
 
+  const setTranslationStatus = (text, kind = '') => {
+    if (!narrationTranslateStatus) return;
+    narrationTranslateStatus.textContent = text;
+    if (kind) narrationTranslateStatus.dataset.state = kind;
+    else delete narrationTranslateStatus.dataset.state;
+  };
+
+  const translationModelLabel = id => {
+    const model = state.narration.translation.models.find(item => item.id === one(id));
+    return model ? model.name : one(id) || 'A6';
+  };
+
+  const resetNarrationTranslation = () => {
+    const translation = state.narration.translation;
+    translation.requestId += 1;
+    translation.busy = false;
+    translation.error = '';
+    translation.output = '';
+    translation.outputModel = '';
+    translation.outputModelName = '';
+    translation.outputSource = '';
+    translation.stale = false;
+  };
+
+  const renderTranslationModels = () => {
+    if (!narrationTranslateModel) return;
+    const translation = state.narration.translation;
+    const options = translation.models.map(model => {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.textContent = model.name;
+      return option;
+    });
+    if (!options.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = translation.loading || !translation.checked ? 'Checking A6 models…' : 'A6 translation unavailable';
+      options.push(option);
+    }
+    const selected = translation.models.some(model => model.id === translation.model)
+      ? translation.model
+      : (translation.models[0] ? translation.models[0].id : '');
+    if (selected !== translation.model) translation.model = selected;
+    narrationTranslateModel.replaceChildren(...options);
+    narrationTranslateModel.value = selected;
+    narrationTranslateModel.disabled = !translation.available || translation.loading || translation.busy || !translation.models.length;
+  };
+
+  const renderTranslationOutput = () => {
+    const translation = state.narration.translation;
+    const hasOutput = !!translation.output;
+    if (narrationTranslationText) {
+      narrationTranslationText.textContent = translation.output;
+      narrationTranslationText.hidden = !hasOutput;
+    }
+    if (narrationTranslationEmpty) narrationTranslationEmpty.hidden = hasOutput;
+    if (narrationTranslationOutput) {
+      narrationTranslationOutput.setAttribute('aria-busy', translation.busy ? 'true' : 'false');
+    }
+    if (narrationTranslationState) {
+      let text = 'Not translated yet.';
+      let kind = '';
+      if (translation.busy) {
+        text = 'Translating…';
+        kind = 'dirty';
+      } else if (translation.output) {
+        text = translation.stale
+          ? 'Source changed. Translate again.'
+          : `Translated with ${translation.outputModelName}.`;
+        kind = translation.stale ? 'dirty' : 'saved';
+      } else if (!translation.available && !translation.loading) {
+        text = 'A6 translation unavailable.';
+        kind = 'error';
+      }
+      narrationTranslationState.textContent = text;
+      if (kind) narrationTranslationState.dataset.state = kind;
+      else delete narrationTranslationState.dataset.state;
+    }
+  };
+
+  const updateTranslationUi = () => {
+    const translation = state.narration.translation;
+    renderTranslationModels();
+    if (narrationTranslateLanguage) narrationTranslateLanguage.disabled = !translation.available || translation.loading || translation.busy;
+    if (narrationTranslate) {
+      const sourcePresent = !!narrationSourceText().trim();
+      narrationTranslate.disabled = !translation.available || translation.loading || translation.busy || !sourcePresent || !translation.model;
+      narrationTranslate.textContent = translation.busy ? 'Translating…' : 'Translate';
+    }
+    if (narrationTranslateRefresh) {
+      narrationTranslateRefresh.disabled = translation.loading || translation.busy;
+    }
+    if (translation.output && translation.outputSource !== narrationSourceText()) {
+      translation.stale = true;
+    } else if (translation.output) {
+      translation.stale = false;
+    }
+    let statusText = '';
+    let kind = '';
+    if (translation.loading) {
+      statusText = 'Checking A6 translation…';
+    } else if (translation.busy) {
+      statusText = `Translating to Sinhala with ${translationModelLabel(translation.model)}…`;
+    } else if (!translation.checked) {
+      statusText = 'Checking A6 translation…';
+    } else if (!translation.available) {
+      statusText = translation.error || 'A6 translation is unavailable.';
+      kind = 'error';
+    } else if (!narrationSourceText().trim()) {
+      statusText = 'Write or load the English source, then translate.';
+    } else if (translation.stale) {
+      statusText = 'Source changed after this translation. Translate again.';
+      kind = 'dirty';
+    } else if (translation.output) {
+      statusText = `Translated with ${translation.outputModelName}. Session only; not saved.`;
+      kind = 'ready';
+    } else {
+      statusText = `Ready with ${translationModelLabel(translation.model)}. Translation stays in this browser session.`;
+    }
+    setTranslationStatus(statusText, kind);
+    renderTranslationOutput();
+  };
+
+  const loadTranslationCatalog = async (force = false) => {
+    const translation = state.narration.translation;
+    if (translation.loading) return;
+    if (translation.checked && !force) {
+      updateTranslationUi();
+      return;
+    }
+    translation.loading = true;
+    translation.error = '';
+    updateTranslationUi();
+    try {
+      const path = force ? `${API.narrationTranslation}?refresh=1` : API.narrationTranslation;
+      const data = await getJson(path);
+      const models = (Array.isArray(data && data.models) ? data.models : [])
+        .map(model => ({
+          id: one(model && model.id),
+          name: exact(model && model.name) || one(model && model.id)
+        }))
+        .filter(model => model.id);
+      translation.models = models;
+      translation.available = !!(data && data.available === true && models.length);
+      translation.error = translation.available
+        ? ''
+        : exact(data && data.error) || 'A6 translation is unavailable.';
+      const wanted = exact(data && data.defaultModel);
+      translation.model = models.some(model => model.id === wanted)
+        ? wanted
+        : (models[0] ? models[0].id : '');
+      translation.language = 'si';
+      translation.checked = true;
+    } catch (e) {
+      translation.models = [];
+      translation.available = false;
+      translation.model = '';
+      translation.error = translationErrorMessage(e);
+      translation.checked = true;
+    } finally {
+      translation.loading = false;
+      updateTranslationUi();
+    }
+  };
+
+  const translateNarrationSource = async () => {
+    const translation = state.narration.translation;
+    if (translation.busy || !translation.available) return;
+    const text = narrationSourceText();
+    const model = one(narrationTranslateModel && narrationTranslateModel.value) || translation.model;
+    if (!text.trim()) {
+      setTranslationStatus('Write or load the English source first.', 'error');
+      if (narrationSource) narrationSource.focus();
+      return;
+    }
+    if (!model) {
+      setTranslationStatus('Choose an A6 translation model.', 'error');
+      return;
+    }
+    const project = state.narration.project;
+    const requestId = ++translation.requestId;
+    translation.model = model;
+    translation.busy = true;
+    translation.error = '';
+    translation.output = '';
+    translation.outputModel = '';
+    translation.outputModelName = '';
+    translation.outputSource = '';
+    translation.stale = false;
+    updateTranslationUi();
+    try {
+      const data = await postNarration(API.narrationTranslate, {
+        text,
+        model,
+        language: 'si'
+      });
+      if (requestId !== translation.requestId || state.narration.project !== project) return;
+      const output = exact(data && data.translation);
+      if (!output) {
+        throw new ApiError('A6 returned an empty translation.', { status: 200, reachable: true });
+      }
+      translation.output = output;
+      translation.outputModel = one(data.model) || model;
+      translation.outputModelName = exact(data.modelName) || translationModelLabel(model);
+      translation.outputSource = text;
+      translation.stale = narrationSourceText() !== text;
+    } catch (e) {
+      if (requestId !== translation.requestId || state.narration.project !== project) return;
+      translation.error = translationErrorMessage(e);
+    } finally {
+      if (requestId === translation.requestId && state.narration.project === project) {
+        translation.busy = false;
+        updateTranslationUi();
+      }
+    }
+  };
+
   const renderNarrationSegments = () => {
     if (!narrationLinesBox) return;
     const segments = Array.isArray(state.narration.segments) ? state.narration.segments : [];
@@ -1322,6 +1586,9 @@ function init() {
       if (state.narration.saving) {
         text = 'Saving…';
         kind = 'dirty';
+      } else if (state.narration.sourceLoadError && !sourceText.trim()) {
+        text = state.narration.sourceLoadError;
+        kind = 'error';
       } else if (state.narration.sourceRevision) {
         if (dirty) {
           text = 'Unsaved changes. Save before recording.';
@@ -1393,7 +1660,7 @@ function init() {
       narrationRetry.textContent = retryMode ? 'Cancel retry' : `Retry unfinished (${unfinished.length})`;
     }
     if (narrationReview) {
-      narrationReview.hidden = !state.narration.takes.length && !running;
+      narrationReview.hidden = !state.narration.takes.length;
     }
     if (narrationNoAsr) narrationNoAsr.disabled = busy;
     if (narrationConfirm) narrationConfirm.disabled = busy;
@@ -1405,6 +1672,7 @@ function init() {
     if (narrationProject) {
       narrationProject.disabled = busy || state.narration.projectsFailed || narrationProject.dataset.loading === '1';
     }
+    updateTranslationUi();
   };
 
   const stopNarrationPolling = () => {
@@ -1705,7 +1973,8 @@ function init() {
     try {
       const data = await getJson(`${API.narrationTakes}?project=${encodeURIComponent(project)}`);
       if (state.narration.project !== project) return;
-      state.narration.takes = normalizeNarrationTakes(data && data.lines);
+      state.narration.takes = normalizeNarrationTakes(data && data.lines)
+        .filter(take => take.audio || take.status || take.asr || take.error);
       state.narration.takesLoaded = true;
       if (state.narration.currentLine && !state.narration.takes.some(take => take.id === state.narration.currentLine && take.audio)) {
         clearNarrationAudio();
@@ -1737,8 +2006,9 @@ function init() {
         const playable = state.narration.takes.filter(take => take.audio).length;
         const transcripts = state.narration.takes.filter(take => take.asr && take.asr.transcript).length;
         const attention = state.narration.takes.filter(take => !take.audio || take.status === 'failed' || (take.asr && (take.asr.match === false || take.asr.error))).length;
-        narrationReviewSummary.textContent = state.narration.takes.length
-          ? `${state.narration.takes.length} lines · ${playable} playable · ${transcripts} transcribed${attention ? ` · ${attention} ${attention === 1 ? 'needs' : 'need'} attention` : ''}.`
+        const count = state.narration.takes.length;
+        narrationReviewSummary.textContent = count
+          ? `${count} ${count === 1 ? 'line' : 'lines'} · ${playable} playable · ${transcripts} transcribed${attention ? ` · ${attention} ${attention === 1 ? 'needs' : 'need'} attention` : ''}.`
           : 'No takes yet.';
       }
     } catch (e) {
@@ -1774,7 +2044,9 @@ function init() {
     state.narration.sourceRevision = '';
     state.narration.sourceSaved = false;
     state.narration.sourceUpdatedAt = '';
+    state.narration.sourceLoadError = '';
     state.narration.segments = [];
+    resetNarrationTranslation();
     clearNarrationAudio();
     if (narrationLinesBox) narrationLinesBox.replaceChildren();
     if (!project) {
@@ -1802,6 +2074,7 @@ function init() {
       const data = await getJson(`${API.narration}?project=${encodeURIComponent(project)}`);
       if (state.narration.project !== project) return;
       const source = data && data.source && typeof data.source === 'object' ? data.source : null;
+      const serverLines = Array.isArray(data && data.lines) ? data.lines : [];
       if (source) {
         const text = String(source.text ?? '');
         if (narrationSource) narrationSource.value = text;
@@ -1810,27 +2083,36 @@ function init() {
         state.narration.sourceRevision = exact(source.revision);
         state.narration.sourceSaved = source.saved === true;
         state.narration.sourceUpdatedAt = exact(source.updatedAt);
-        state.narration.segments = Array.isArray(data.lines) ? data.lines : (Array.isArray(source.lines) ? source.lines : []);
+        state.narration.segments = serverLines.length
+          ? serverLines
+          : (Array.isArray(source.lines) ? source.lines : []);
         if (!state.narration.sourceSaved) {
           setNarrationSourceWarning('Existing narration lines were imported. Save the source before recording.');
         }
       } else {
-        if (narrationSource) narrationSource.value = '';
-        state.narration.source = '';
-        state.narration.sourceSnapshot = '';
-        state.narration.sourceRevision = '';
+        const imported = narrationImportedText(serverLines);
+        if (narrationSource) narrationSource.value = imported;
+        state.narration.source = imported;
+        state.narration.sourceSnapshot = imported;
+        state.narration.sourceRevision = imported ? 'legacy-import' : '';
         state.narration.sourceSaved = false;
         state.narration.sourceUpdatedAt = '';
-        state.narration.segments = [];
+        state.narration.segments = imported ? serverLines : [];
+        if (imported) {
+          setNarrationSourceWarning('Existing narration lines were imported. Save the source before recording.');
+        }
       }
       renderNarrationSegments();
       const status = data && data.status && typeof data.status === 'object' ? data.status : { status: 'idle' };
       applyNarrationJob(status);
-      if (!source) setNarrationWarning('No source saved. Write the English narration source and save it before recording.');
+      if (!source && !state.narration.source.trim()) {
+        setNarrationWarning('No source saved. Write the English narration source and save it before recording.');
+      }
       const terminal = ['completed', 'failed', 'stopped', 'interrupted', 'orphaned'].includes(one(status.status));
       if (!terminal) await loadNarrationTakes();
     } catch (e) {
       if (state.narration.project !== project) return;
+      state.narration.sourceLoadError = 'Saved source could not be loaded. Refresh projects and retry.';
       setNarrationWarning(narrationErrorMessage(e && e.status, e && e.message));
       applyNarrationJob({ status: 'idle' });
     } finally {
@@ -2684,6 +2966,28 @@ function init() {
         return;
       }
       loadNarrationProjects();
+    });
+  }
+  if (narrationTranslateModel) {
+    narrationTranslateModel.addEventListener('change', () => {
+      state.narration.translation.model = one(narrationTranslateModel.value);
+      updateTranslationUi();
+    });
+  }
+  if (narrationTranslateLanguage) {
+    narrationTranslateLanguage.addEventListener('change', () => {
+      state.narration.translation.language = 'si';
+      narrationTranslateLanguage.value = 'si';
+      updateTranslationUi();
+    });
+  }
+  if (narrationTranslate) narrationTranslate.addEventListener('click', translateNarrationSource);
+  if (narrationTranslateRefresh) {
+    narrationTranslateRefresh.addEventListener('click', () => loadTranslationCatalog(true));
+  }
+  if (narrationPanel) {
+    narrationPanel.addEventListener('toggle', () => {
+      if (narrationPanel.open) loadTranslationCatalog();
     });
   }
   if (narrationSubmit) narrationSubmit.addEventListener('click', submitNarration);

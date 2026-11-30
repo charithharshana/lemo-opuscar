@@ -194,7 +194,10 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('Local narration runs only through the local launcher', self.html)
         self.assertIn('explicit paid line and voice confirmation', self.html)
         self.assertIn('never receives the AI33 token', self.html)
-        self.assertIn('Sinhala translation is deferred', self.html)
+        self.assertIn('Sinhala translation runs through the local launcher', self.html)
+        self.assertIn('view-only', self.html)
+        self.assertIn('never receives the A6 token', self.html)
+        self.assertIn('never receives the AI33 or A6 token', self.html)
         self.assertEqual(self.html.count('<h1'), 1)
 
     def test_local_narration_panel_has_explicit_paid_confirmation(self):
@@ -232,20 +235,47 @@ class ComposePageTest(unittest.TestCase):
             'id="narration-audio"',
             'id="narration-takes"',
             'id="narration-takes-refresh"',
+            'id="narration-translate-model"',
+            'id="narration-translate-language"',
+            'id="narration-translate"',
+            'id="narration-translate-refresh"',
+            'id="narration-translate-status"',
+            'id="narration-translation"',
+            'id="narration-translation-state"',
+            'id="narration-translation-output"',
+            'id="narration-translation-text"',
         ):
             self.assertIn(needle, self.html)
         self.assertIn('I approve', self.html)
         self.assertIn('paid AI33 line <span id="narration-paid-noun">requests</span> with', self.html)
         self.assertIn('Stop finishes the current line', self.html)
-        self.assertIn('This page never receives the AI33 token', self.html)
+        self.assertIn('This page never receives the AI33 or A6 token', self.html)
         self.assertIn('Skip the local Whisper transcript and word timing', self.html)
         self.assertIn('--no-asr', self.html)
         self.assertIn('id="narration-confirm" type="checkbox"', self.html)
         self.assertIn('<audio class="cp-narration-audio" id="narration-audio" controls preload="metadata"', self.html)
         self.assertIn('id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden', self.html)
         self.assertIn('placeholder="Paste or write the English narration script.', self.html)
-        self.assertIn('Sinhala translation is not implemented here', self.html)
+        self.assertIn('Sinhala only.', self.html)
+        self.assertIn('view-only, stays in this browser session', self.html)
         self.assertNotIn('<video', self.html)
+
+    def test_sinhala_translation_is_a_side_by_side_view_only_control(self):
+        self.assertIn('class="cp-narration-source-pair"', self.html)
+        self.assertIn('class="cp-narration-translation" id="narration-translation"', self.html)
+        select = re.search(
+            r'<select id="narration-translate-language".*?</select>', self.html, re.S
+        ).group(0)
+        self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ['si'])
+        self.assertIn('>Sinhala</option>', select)
+        self.assertIn('id="narration-translate-model"', self.html)
+        self.assertIn('id="narration-translate" type="button" disabled>Translate</button>', self.html)
+        self.assertIn('id="narration-translate-refresh"', self.html)
+        self.assertIn('never saved or sent to narration', self.html)
+        self.assertIn('role="region" aria-label="Sinhala translation"', self.html)
+        self.assertIn('id="narration-translation-text" lang="si"', self.html)
+        self.assertIn('Loading saved source', self.html)
+        self.assertNotIn('No source saved.', self.html)
 
     def test_no_paid_provider_hosts_or_generation_endpoints(self):
         for needle in ('api.a6api', 'media.a6api', 'api.ai33', 'images/generations', 'text-to-speech'):

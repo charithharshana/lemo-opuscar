@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -29,6 +30,33 @@ VOICE_PAGE_LIMIT = 100
 VOICE_CACHE_SECONDS = 300.0
 VOICE_REQUEST_TIMEOUT = 30.0
 VOICE_RESPONSE_LIMIT = 8 * 1024 * 1024
+
+A6_BASE_URL = "https://api.a6api.com/v1"
+A6_MODELS_PATH = "/models"
+A6_CHAT_PATH = "/chat/completions"
+A6_REQUEST_TIMEOUT = 90.0
+A6_RESPONSE_LIMIT = 4 * 1024 * 1024
+A6_MODEL_CACHE_SECONDS = 600.0
+A6_TRANSLATION_LANGUAGE = "si"
+A6_TRANSLATION_LANGUAGE_NAME = "Sinhala"
+A6_TRANSLATION_MAX_TOKENS = 65536
+A6_TRANSLATION_MODELS = (
+    ("gemini-3.9-flash", "Gemini 3.9 Flash"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    ("gemini-3.7-flash", "Gemini 3.7 Flash"),
+    ("gemini-3.6-flash", "Gemini 3.6 Flash"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("gemini-4-neon", "Gemini 4 Neon"),
+    ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("gemini-4-argon", "Gemini 4 Argon"),
+)
+A6_OPENAI_ENDPOINT_TYPES = frozenset({"openai", "chat", "chat.completions"})
+A6_TRANSLATION_SYSTEM_PROMPT = (
+    "You translate English voice-over scripts into clear, simple, natural Sinhala. "
+    "Keep the exact meaning, order, names, numbers, and paragraph breaks. "
+    "Do not add or remove information, and do not add headings, notes, explanations, "
+    "or quotation marks. Return only the Sinhala translation."
+)
 UPLOAD_LIMIT = 100 * 1024 * 1024
 UPLOAD_CHUNK = 64 * 1024
 FILENAME_BYTES = 160
@@ -255,6 +283,45 @@ def read_ai33_token(root: Path) -> str:
         return token
     _load_root_env(root)
     return (os.environ.get("AI33_API") or "").strip()
+
+
+def read_a6_token(root: Path) -> str:
+    token = (os.environ.get("A6_API") or "").strip()
+    if token:
+        return token
+    _load_root_env(root)
+    return (os.environ.get("A6_API") or "").strip()
+
+
+def _a6_endpoint_types(value: Any) -> set[str]:
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, list):
+        values = value
+    else:
+        return set()
+    return {str(item).strip().lower() for item in values if str(item).strip()}
+
+
+def _a6_translation_models(catalog: Any) -> list[dict[str, str]]:
+    if not isinstance(catalog, list):
+        return []
+    available: set[str] = set()
+    for item in catalog:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id:
+            continue
+        endpoint_types = _a6_endpoint_types(item.get("supported_endpoint_types"))
+        if not endpoint_types.intersection(A6_OPENAI_ENDPOINT_TYPES):
+            continue
+        available.add(model_id)
+    return [
+        {"id": model_id, "name": name}
+        for model_id, name in A6_TRANSLATION_MODELS
+        if model_id in available
+    ]
 
 
 def image_models() -> list[dict[str, str]]:
@@ -942,6 +1009,11 @@ class ComposerAPI:
         upload_root: Path | str | None = None,
         ai33_base_url: str = AI33_BASE_URL,
         token_provider: Callable[[], str] | None = None,
+        a6_base_url: str = A6_BASE_URL,
+        a6_token_provider: Callable[[], str] | None = None,
+        a6_timeout: float = A6_REQUEST_TIMEOUT,
+        a6_model_cache_ttl: float = A6_MODEL_CACHE_SECONDS,
+        a6_opener: Callable[..., Any] | None = None,
         voice_cache_ttl: float = VOICE_CACHE_SECONDS,
         clock: Callable[[], float] | None = None,
         max_upload_bytes: int = UPLOAD_LIMIT,
@@ -962,10 +1034,18 @@ class ComposerAPI:
         self.voice_page_limit = int(voice_page_limit)
         self._clock = clock or time.monotonic
         self._token_provider = token_provider or (lambda: read_ai33_token(self.repo_root))
+        self.a6_base_url = str(a6_base_url).rstrip("/")
+        self.a6_timeout = float(a6_timeout)
+        self.a6_model_cache_ttl = float(a6_model_cache_ttl)
+        self._a6_token_provider = a6_token_provider or (lambda: read_a6_token(self.repo_root))
+        self._a6_opener = a6_opener or urllib.request.urlopen
         self._session_token = secrets.token_urlsafe(32)
         self._cache_lock = threading.Lock()
         self._cached_voices: list[dict[str, str]] | None = None
         self._cache_expires = 0.0
+        self._a6_cache_lock = threading.Lock()
+        self._cached_a6_models: list[dict[str, str]] | None = None
+        self._a6_cache_expires = 0.0
         script = Path(narration_script) if narration_script is not None else self.repo_root / NARRATION_SCRIPT
         self.narration_script = script if script.is_absolute() else self.repo_root / script
         self.narration_python = narration_python or sys.executable
@@ -1026,6 +1106,188 @@ class ComposerAPI:
             }
         self._store(voices)
         return {"voices": [dict(voice) for voice in voices], "imageModels": models}
+
+    def _a6_request(
+        self, path: str, *, token: str, body: dict[str, Any] | None = None
+    ) -> Any:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "User-Agent": "lemo-opuscar-composer/1",
+        }
+        data = None
+        method = "GET"
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+            method = "POST"
+        request = urllib.request.Request(
+            f"{self.a6_base_url}{path}", data=data, headers=headers, method=method
+        )
+        response = None
+        try:
+            response = self._a6_opener(request, timeout=self.a6_timeout)
+            raw = response.read(A6_RESPONSE_LIMIT + 1)
+        except urllib.error.HTTPError as error:
+            try:
+                error.close()
+            except Exception:
+                pass
+            if error.code in (401, 403):
+                raise NarrationError("A6 rejected the API key.", 502) from None
+            if error.code == 429:
+                raise NarrationError("A6 is rate-limiting translation requests.", 502) from None
+            if 500 <= error.code < 600:
+                raise NarrationError("A6 translation is unavailable.", 502) from None
+            raise NarrationError("A6 rejected the translation request.", 502) from None
+        except (TimeoutError, socket.timeout):
+            raise NarrationError("A6 translation timed out. Retry.", 504) from None
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, (TimeoutError, socket.timeout)):
+                raise NarrationError("A6 translation timed out. Retry.", 504) from None
+            raise NarrationError("A6 translation could not be reached.", 502) from None
+        except OSError:
+            raise NarrationError("A6 translation could not be reached.", 502) from None
+        except Exception:
+            raise NarrationError("A6 translation is unavailable.", 502) from None
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+        if len(raw) > A6_RESPONSE_LIMIT:
+            raise NarrationError("A6 returned an oversized response.", 502)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            raise NarrationError("A6 returned an invalid response.", 502) from None
+
+    def _a6_models(self, *, refresh: bool = False) -> list[dict[str, str]]:
+        if not refresh:
+            with self._a6_cache_lock:
+                if (
+                    self._cached_a6_models is not None
+                    and self._clock() < self._a6_cache_expires
+                ):
+                    return [dict(model) for model in self._cached_a6_models]
+        try:
+            token = (self._a6_token_provider() or "").strip()
+        except Exception:
+            token = ""
+        if not token:
+            raise NarrationError("A6_API is not set; Sinhala translation is unavailable.", 503)
+        payload = self._a6_request(A6_MODELS_PATH, token=token)
+        catalog = payload.get("data") if isinstance(payload, dict) else None
+        models = _a6_translation_models(catalog)
+        if not models:
+            raise NarrationError(
+                "No verified A6 chat model from the requested list is available.", 503
+            )
+        if self.a6_model_cache_ttl > 0:
+            with self._a6_cache_lock:
+                self._cached_a6_models = [dict(model) for model in models]
+                self._a6_cache_expires = self._clock() + self.a6_model_cache_ttl
+        return models
+
+    def translation_catalog(self, *, refresh: bool = False) -> dict[str, Any]:
+        languages = [
+            {"id": A6_TRANSLATION_LANGUAGE, "name": A6_TRANSLATION_LANGUAGE_NAME}
+        ]
+        try:
+            models = self._a6_models(refresh=refresh)
+        except NarrationError as error:
+            return {
+                "available": False,
+                "models": [],
+                "defaultModel": "",
+                "languages": languages,
+                "defaultLanguage": A6_TRANSLATION_LANGUAGE,
+                "error": error.message,
+            }
+        except Exception:
+            return {
+                "available": False,
+                "models": [],
+                "defaultModel": "",
+                "languages": languages,
+                "defaultLanguage": A6_TRANSLATION_LANGUAGE,
+                "error": "A6 translation is unavailable.",
+            }
+        return {
+            "available": True,
+            "models": models,
+            "defaultModel": models[0]["id"],
+            "languages": languages,
+            "defaultLanguage": A6_TRANSLATION_LANGUAGE,
+        }
+
+    def translate_narration(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise NarrationError("the translation request must be an object")
+        language = str(payload.get("language") or A6_TRANSLATION_LANGUAGE).strip().lower()
+        if language != A6_TRANSLATION_LANGUAGE:
+            raise NarrationError("only Sinhala translation is available", 400)
+        try:
+            text = narration_source.normalize_source_text(payload.get("text"))
+        except narration_source.SourceError as error:
+            raise NarrationError(str(error)) from None
+        models = self._a6_models()
+        model = str(payload.get("model") or "").strip()
+        if not model:
+            model = models[0]["id"]
+        model_names = {item["id"]: item["name"] for item in models}
+        if model not in model_names:
+            raise NarrationError("choose an available A6 translation model", 400)
+        try:
+            token = (self._a6_token_provider() or "").strip()
+        except Exception:
+            token = ""
+        if not token:
+            raise NarrationError("A6_API is not set; Sinhala translation is unavailable.", 503)
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": A6_TRANSLATION_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": f"Translate this English voice-over into Sinhala:\n\n{text}",
+                },
+            ],
+            "temperature": 0.2,
+            "max_tokens": min(
+                A6_TRANSLATION_MAX_TOKENS, max(4096, len(text) // 2 + 1024)
+            ),
+            "stream": False,
+        }
+        response = self._a6_request(A6_CHAT_PATH, token=token, body=body)
+        choices = response.get("choices") if isinstance(response, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            parts = [
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict)
+            ]
+            content = "\n".join(part for part in parts if part)
+        if not isinstance(content, str) or not content.strip():
+            raise NarrationError("A6 returned an empty translation.", 502)
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            raise NarrationError(
+                "The A6 translation was cut off; shorten the source and try again.", 502
+            )
+        translation = content.strip()
+        return {
+            "translation": translation,
+            "model": model,
+            "modelName": model_names[model],
+            "language": A6_TRANSLATION_LANGUAGE,
+            "languageName": A6_TRANSLATION_LANGUAGE_NAME,
+            "sourceChars": len(text),
+            "chars": len(translation),
+        }
 
     def _prepare_root(self) -> Path:
         root = self.upload_root

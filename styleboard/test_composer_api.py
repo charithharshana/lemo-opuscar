@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.parse
 from pathlib import Path
 from unittest import mock
@@ -100,6 +101,53 @@ class _FakeNarrationProcess:
 
     def poll(self):
         return self.returncode
+
+
+class _FakeA6Response:
+    def __init__(self, payload, status=200):
+        self.body = json.dumps(payload).encode('utf-8')
+        self.status = status
+        self.closed = False
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self.body
+        return self.body[:size]
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeA6:
+    def __init__(self, catalog=None, translation='සිංහල පරිවර්තනය', error=None):
+        self.catalog = list(catalog or [])
+        self.translation = translation
+        self.error = error
+        self.requests = []
+
+    def __call__(self, request, timeout=None):
+        self.requests.append((request, timeout))
+        if self.error is not None:
+            raise self.error
+        if request.full_url.endswith('/models'):
+            return _FakeA6Response({'data': self.catalog})
+        if request.full_url.endswith('/chat/completions'):
+            return _FakeA6Response({
+                'choices': [{
+                    'message': {'content': self.translation},
+                    'finish_reason': 'stop',
+                }]
+            })
+        raise AssertionError(f'unexpected A6 URL: {request.full_url}')
+
+
+def _a6_model(model_id, endpoint_types=('openai',)):
+    return {
+        'id': model_id,
+        'object': 'model',
+        'owned_by': 'custom',
+        'supported_endpoint_types': list(endpoint_types),
+    }
 
 
 _DEFAULT_TOKEN = object()
@@ -815,6 +863,153 @@ class NarrationJobTest(unittest.TestCase):
         self.assertTrue((self.project / 'voice' / 'source.json').is_file())
         self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
 
+    def test_narration_payload_imports_thirty_six_legacy_lines(self):
+        (self.project / 'voice').mkdir()
+        legacy = [
+            {
+                'id': f'l{index:03d}',
+                'text': f'Sentence {index} has enough words to stand alone in the imported preview.',
+            }
+            for index in range(1, 37)
+        ]
+        (self.project / 'voice' / 'lines.json').write_text(
+            json.dumps(legacy), encoding='utf-8'
+        )
+        api = self.make_api()
+        payload = api.narration_payload('film')
+        self.assertIsNotNone(payload['source'])
+        self.assertFalse(payload['source']['saved'])
+        self.assertEqual(payload['source']['language'], 'en')
+        self.assertTrue(payload['source']['text'].strip())
+        self.assertGreater(len(payload['lines']), 0)
+        self.assertEqual(len(payload['lines']), len(payload['source']['lines']))
+        for line in legacy:
+            self.assertIn(line['text'], payload['source']['text'])
+        self.assertFalse((self.project / 'voice' / 'source.json').exists())
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+
+    def test_translation_catalog_filters_requested_a6_models_and_hides_the_token(self):
+        fake = _FakeA6(catalog=[
+            _a6_model('gemini-3.9-flash'),
+            _a6_model('gemini-3.8-flash'),
+            _a6_model('gemini-3.7-flash'),
+            _a6_model('gemini-3.6-flash'),
+            _a6_model('gemini-4-hydrogen'),
+            _a6_model('gemini-4-neon', endpoint_types=('gemini',)),
+            _a6_model('gemini-4-carbon'),
+            _a6_model('gemini-4-argon'),
+            _a6_model('gemini-3.5-flash'),
+            _a6_model('gpt-6.1-sol'),
+        ])
+        api = self.make_api(
+            a6_token_provider=lambda: 'fake-a6-token',
+            a6_opener=fake,
+        )
+        payload = api.translation_catalog()
+        self.assertTrue(payload['available'])
+        self.assertEqual(
+            [model['id'] for model in payload['models']],
+            [
+                'gemini-3.9-flash',
+                'gemini-3.8-flash',
+                'gemini-3.7-flash',
+                'gemini-3.6-flash',
+                'gemini-4-hydrogen',
+                'gemini-4-carbon',
+                'gemini-4-argon',
+            ],
+        )
+        self.assertEqual(payload['defaultModel'], 'gemini-3.9-flash')
+        self.assertEqual(payload['languages'], [{'id': 'si', 'name': 'Sinhala'}])
+        self.assertNotIn('fake-a6-token', json.dumps(payload))
+        self.assertEqual(len(fake.requests), 1)
+        request = fake.requests[0][0]
+        self.assertEqual(request.get_method(), 'GET')
+        self.assertEqual(request.full_url, 'https://api.a6api.com/v1/models')
+        self.assertEqual(request.get_header('Authorization'), 'Bearer fake-a6-token')
+
+    def test_translation_uses_the_openai_chat_contract_and_is_not_saved(self):
+        fake = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation='මෙය සරල සිංහල පරිවර්තනයක්.',
+        )
+        api = self.make_api(
+            a6_token_provider=lambda: 'fake-a6-token',
+            a6_opener=fake,
+        )
+        result = api.translate_narration({
+            'text': 'A short English voice-over with enough words to translate.',
+            'model': 'gemini-3.8-flash',
+            'language': 'si',
+        })
+        self.assertEqual(result['translation'], 'මෙය සරල සිංහල පරිවර්තනයක්.')
+        self.assertEqual(result['model'], 'gemini-3.8-flash')
+        self.assertEqual(result['modelName'], 'Gemini 3.8 Flash')
+        self.assertEqual(result['language'], 'si')
+        self.assertNotIn('fake-a6-token', json.dumps(result, ensure_ascii=False))
+        self.assertEqual(len(fake.requests), 2)
+        request = fake.requests[1][0]
+        self.assertEqual(request.get_method(), 'POST')
+        self.assertEqual(
+            request.full_url, 'https://api.a6api.com/v1/chat/completions'
+        )
+        self.assertEqual(request.get_header('Authorization'), 'Bearer fake-a6-token')
+        body = json.loads(request.data.decode('utf-8'))
+        self.assertEqual(body['model'], 'gemini-3.8-flash')
+        self.assertFalse(body['stream'])
+        self.assertEqual(body['messages'][0]['role'], 'system')
+        self.assertIn('Sinhala', body['messages'][0]['content'])
+        self.assertEqual(body['messages'][1]['role'], 'user')
+        self.assertIn('A short English voice-over', body['messages'][1]['content'])
+        self.assertFalse((self.project / 'voice').exists())
+
+    def test_translation_catalog_is_unavailable_without_a_key_or_verified_models(self):
+        api = self.make_api(a6_token_provider=lambda: '', a6_opener=_FakeA6())
+        payload = api.translation_catalog()
+        self.assertFalse(payload['available'])
+        self.assertEqual(payload['models'], [])
+        self.assertIn('A6_API', payload['error'])
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.translate_narration({'text': 'A short English voice-over.', 'language': 'si'})
+        self.assertEqual(caught.exception.status, 503)
+
+        fake = _FakeA6(catalog=[_a6_model('gpt-6.1-sol')])
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        payload = api.translation_catalog()
+        self.assertFalse(payload['available'])
+        self.assertIn('No verified A6 chat model', payload['error'])
+
+    def test_translation_rejects_other_languages_models_and_empty_text(self):
+        fake = _FakeA6(catalog=[_a6_model('gemini-3.8-flash')])
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        cases = [
+            {'text': 'A short English voice-over.', 'language': 'ta'},
+            {'text': 'A short English voice-over.', 'model': 'gpt-6.1-sol'},
+            {'text': '   ', 'language': 'si'},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(composer_api.NarrationError) as caught:
+                    api.translate_narration(payload)
+                self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(len(fake.requests), 1)
+
+    def test_translation_upstream_errors_are_generic_and_keep_the_token_private(self):
+        error = urllib.error.HTTPError(
+            'https://api.a6api.com/v1/chat/completions',
+            500,
+            'upstream secret detail',
+            {},
+            None,
+        )
+        fake = _FakeA6(error=error)
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api._a6_request('/chat/completions', token='fake-a6-token', body={})
+        self.assertEqual(caught.exception.status, 502)
+        self.assertNotIn('fake-a6-token', caught.exception.message)
+        self.assertNotIn('upstream secret detail', caught.exception.message)
+
     def test_saving_over_a_corrupt_source_repairs_it(self):
         voice = self.project / 'voice'
         voice.mkdir(parents=True, exist_ok=True)
@@ -1135,6 +1330,10 @@ class NarrationHttpTest(unittest.TestCase):
                 'l002\t1.000s\tgenerated\n',
             ])
 
+        self.a6 = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation='මෙය සත්යාපනය කළ සිංහල පරිවර්තනයක්.',
+        )
         self.api = composer_api.ComposerAPI(
             repo_root=self.root,
             upload_root=self.uploads,
@@ -1143,6 +1342,8 @@ class NarrationHttpTest(unittest.TestCase):
             narration_script=self.script,
             process_factory=factory,
             process_check=lambda pid: False,
+            a6_token_provider=lambda: 'fake-a6-token',
+            a6_opener=self.a6,
         )
         self.source = self.api.save_narration_source({
             'project': 'film',
@@ -1285,6 +1486,47 @@ class NarrationHttpTest(unittest.TestCase):
         self.assertTrue(payload['source']['saved'])
         self.assertTrue((self.project / 'voice' / 'source.json').is_file())
         self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+
+    def test_translation_catalog_and_translate_stay_loopback_and_private(self):
+        status, headers, body = self.request('GET', '/api/composer/narration/translation')
+        self.assertEqual(status, 200)
+        payload = _json_body(body)
+        self.assertTrue(payload['available'])
+        self.assertEqual(payload['defaultModel'], 'gemini-3.8-flash')
+        self.assertEqual(payload['languages'], [{'id': 'si', 'name': 'Sinhala'}])
+        self.assertNotIn(b'fake-a6-token', body)
+        self.assertNotIn('access-control-allow-origin', headers)
+        before = len(self.a6.requests)
+        status, headers, body = self.request('GET', '/api/composer/narration/translation?refresh=1')
+        self.assertEqual(status, 200)
+        self.assertGreater(len(self.a6.requests), before)
+
+        request_body = json.dumps({
+            'text': 'A short English voice-over with enough words to translate.',
+            'model': 'gemini-3.8-flash',
+            'language': 'si',
+        }).encode('utf-8')
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration/translate',
+            body=request_body,
+            headers=self.post_headers(token=False),
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration/translate',
+            body=request_body,
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 200)
+        result = _json_body(data)
+        self.assertEqual(result['translation'], 'මෙය සත්යාපනය කළ සිංහල පරිවර්තනයක්.')
+        self.assertEqual(result['model'], 'gemini-3.8-flash')
+        self.assertNotIn(b'fake-a6-token', data)
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+        saved = json.loads((self.project / 'voice' / 'source.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['text'], self.source['text'])
 
     def test_stop_requires_token_and_a_running_job(self):
         status, headers, data = self.request('GET', '/api/composer/narration/stop?project=film')

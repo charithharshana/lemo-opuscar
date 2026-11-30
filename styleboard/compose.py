@@ -55,6 +55,19 @@ NARRATION_STYLE = '''
 .cp-narration-source-status[data-state="saved"] { color: var(--cp-ok); }
 .cp-narration-source-status[data-state="dirty"] { color: var(--cp-ink-2); font-weight: 600; }
 .cp-narration-source-status[data-state="error"] { color: var(--cp-bad); }
+.cp-narration-source-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.cp-narration-source, .cp-narration-translation { min-width: 0; }
+.cp-narration-translation-tools { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--cp-rule); }
+.cp-narration-translation-tools .cp-field { flex: 1 1 160px; }
+.cp-narration-translation-tools .cp-narration-translation-field-language { flex: 0 1 120px; }
+.cp-narration-translation-actions { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cp-narration-translation-actions .cp-save { min-height: 34px; }
+.cp-narration-translation-status { min-height: 1.35em; margin: 6px 0 0; color: var(--cp-muted); font-size: 0.75rem; }
+.cp-narration-translation-status[data-state="error"] { color: var(--cp-bad); }
+.cp-narration-translation-status[data-state="ready"] { color: var(--cp-ok); }
+.cp-narration-translation-output { min-height: 148px; max-height: 320px; padding: 12px; overflow: auto; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); }
+.cp-narration-translation-text { margin: 0; color: var(--cp-ink); font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); font-size: 0.92rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-narration-translation-empty { margin: 0; color: var(--cp-muted); font-size: 0.78rem; line-height: 1.5; }
 .cp-narration-segments { margin: 6px 0 0; }
 .cp-narration-segments summary { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; }
 .cp-narration-segments summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 3px solid transparent; border-bottom: 3px solid transparent; border-left: 4px solid currentColor; transition: transform 140ms ease; }
@@ -115,10 +128,13 @@ NARRATION_STYLE = '''
 .cp-word { border-radius: 3px; }
 .cp-word.is-active { background: var(--cp-ink); color: var(--cp-bg); }
 .cp-take-empty { color: var(--cp-muted); font-size: 0.75rem; font-style: italic; }
+@media (min-width: 1500px) {
+  .cp-narration-source-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (min-width: 1200px) {
   .cp-narration-summary { padding-inline: 28px; }
   .cp-narration-body { padding: 0 28px 28px; }
-  .cp-narration-setup { grid-template-columns: minmax(0, 1.1fr) minmax(360px, 0.9fr); gap: 28px; }
+  .cp-narration-setup { grid-template-columns: minmax(0, 1.5fr) minmax(340px, 0.65fr); gap: 28px; }
   .cp-narration-review-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; }
   .cp-narration-review-summary { justify-self: start; }
   #narration-takes-refresh { justify-self: end; }
@@ -150,6 +166,10 @@ NARRATION_STYLE = '''
   #narration-panel .cp-check,
   #narration-panel .cp-narration-audio { min-height: 40px; }
   .cp-narration-lines, .cp-narration-takes { max-height: none; overflow: visible; }
+  .cp-narration-translation-output { max-height: none; }
+  .cp-narration-translation-tools .cp-field { flex-basis: 100%; }
+  .cp-narration-translation-actions { width: 100%; }
+  .cp-narration-translation-actions .cp-save, .cp-narration-translation-actions .cp-mini { min-height: 40px; }
   .cp-narration-summary { padding-inline: 16px; }
   .cp-narration-body { padding-inline: 16px; }
 }
@@ -418,7 +438,7 @@ def render(styles):
         <span class="cp-narration-badge" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</span>
       </summary>
       <div class="cp-narration-body">
-        <p class="cp-panel-sub">Edit the English narration source, save it, then record. The launcher groups sentences into natural TTS lines, sends them serially through AI33 with a short throttle, and runs local Whisper afterwards. This page never receives the AI33 token. Sinhala translation is not implemented here.</p>
+        <p class="cp-panel-sub">Edit the English narration source, save it, then record. The launcher groups sentences into natural TTS lines, sends them serially through AI33 with a short throttle, and runs local Whisper afterwards. Sinhala translation runs through the local launcher's A6 adapter and stays in this browser session. This page never receives the AI33 or A6 token.</p>
         <div class="cp-narration-setup">
           <div class="cp-narration-setup-main">
             <div class="cp-narration-grid">
@@ -440,28 +460,60 @@ def render(styles):
                 <p class="cp-help" id="narration-voice-help">Aaron Ralby (clone_2698781) is the verified default. One voice per job; the helper receives the exact name and id.</p>
               </div>
             </div>
-            <div class="cp-narration-source">
-              <div class="cp-narration-lines-head">
-                <h3 class="cp-narration-subtitle">English source</h3>
-                <p class="cp-narration-source-status" id="narration-source-status" role="status" aria-live="polite">No source saved.</p>
-                <button class="cp-mini" id="narration-save" type="button">Save source</button>
+            <div class="cp-narration-source-pair">
+              <div class="cp-narration-source">
+                <div class="cp-narration-lines-head">
+                  <h3 class="cp-narration-subtitle">English source</h3>
+                  <p class="cp-narration-source-status" id="narration-source-status" role="status" aria-live="polite">Loading saved source…</p>
+                  <button class="cp-mini" id="narration-save" type="button">Save source</button>
+                </div>
+                <label class="cp-sr-only" for="narration-source">English narration source</label>
+                <textarea id="narration-source" rows="8" maxlength="200000" spellcheck="true" autocomplete="off" placeholder="Paste or write the English narration script. Blank lines separate paragraphs." aria-describedby="narration-source-help narration-source-meta narration-source-status"></textarea>
+                <div class="cp-narration-source-foot">
+                  <p class="cp-narration-source-meta" id="narration-source-meta">Checking saved source…</p>
+                  <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
+                </div>
+                <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
+                <div class="cp-narration-translation-tools" aria-label="Sinhala translation controls">
+                  <div class="cp-field">
+                    <label class="cp-label" for="narration-translate-model">Translation model</label>
+                    <select id="narration-translate-model" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                      <option value="">Checking A6 models…</option>
+                    </select>
+                  </div>
+                  <div class="cp-field cp-narration-translation-field-language">
+                    <label class="cp-label" for="narration-translate-language">Language</label>
+                    <select id="narration-translate-language" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                      <option value="si" selected>Sinhala</option>
+                    </select>
+                  </div>
+                  <div class="cp-narration-translation-actions">
+                    <button class="cp-save" id="narration-translate" type="button" disabled>Translate</button>
+                    <button class="cp-mini" id="narration-translate-refresh" type="button" disabled>Refresh models</button>
+                  </div>
+                </div>
+                <p class="cp-narration-translation-status" id="narration-translate-status" role="status" aria-live="polite">Checking A6 translation…</p>
+                <p class="cp-help" id="narration-translate-help">Sinhala only. The translation is view-only, stays in this browser session, and is never saved or sent to narration.</p>
               </div>
-              <label class="cp-sr-only" for="narration-source">English narration source</label>
-              <textarea id="narration-source" rows="8" maxlength="200000" spellcheck="true" autocomplete="off" placeholder="Paste or write the English narration script. Blank lines separate paragraphs." aria-describedby="narration-source-help narration-source-meta narration-source-status"></textarea>
-              <div class="cp-narration-source-foot">
-                <p class="cp-narration-source-meta" id="narration-source-meta">0 words · 0 characters</p>
-                <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
+              <div class="cp-narration-translation" id="narration-translation">
+                <div class="cp-narration-lines-head">
+                  <h3 class="cp-narration-subtitle">Sinhala translation</h3>
+                  <p class="cp-narration-source-status" id="narration-translation-state" role="status" aria-live="polite">Not translated yet.</p>
+                </div>
+                <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false">
+                  <p class="cp-narration-translation-empty" id="narration-translation-empty">Translate the English source to see Sinhala here. View only; session only; not saved.</p>
+                  <pre class="cp-narration-translation-text" id="narration-translation-text" lang="si" tabindex="0" aria-label="Translated Sinhala text" hidden></pre>
+                </div>
               </div>
-              <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
-              <details class="cp-narration-segments" id="narration-segments-details">
-                <summary>Preview saved lines <span class="cp-help" id="narration-segments-summary">0 lines</span></summary>
-                <ol class="cp-narration-lines" id="narration-lines" aria-label="Saved narration lines"></ol>
-              </details>
             </div>
+            <details class="cp-narration-segments" id="narration-segments-details">
+              <summary>Preview saved lines <span class="cp-help" id="narration-segments-summary">Checking lines…</span></summary>
+              <ol class="cp-narration-lines" id="narration-lines" aria-label="Saved narration lines"></ol>
+            </details>
           </div>
           <div class="cp-narration-controls">
             <h3 class="cp-narration-subtitle">Recording</h3>
-            <p class="cp-help" id="narration-count" role="status" aria-live="polite">Save the source to see lines.</p>
+            <p class="cp-help" id="narration-count" role="status" aria-live="polite">Checking saved source…</p>
             <p class="cp-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
             <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
             <p class="cp-warn" id="narration-warning" role="status" aria-live="polite" hidden></p>
@@ -496,7 +548,7 @@ def render(styles):
         </section>
       </div>
     </details>
-    <p class="cp-scope">Built locally. Prompt text only. Local narration runs only through the local launcher, after an explicit paid line and voice confirmation; this page never receives the AI33 token. The studio is English-source only; Sinhala translation is deferred and is not implemented here.</p>
+    <p class="cp-scope">Built locally. Prompt text only. Local narration runs only through the local launcher, after an explicit paid line and voice confirmation; this page never receives the AI33 token. Sinhala translation runs through the local launcher's A6 adapter, is view-only, and stays in this browser session; the page never receives the A6 token.</p>
   </div>
   <noscript><p class="cp-noscript">This composer builds the prompt in your browser. Turn on JavaScript to use it.</p></noscript>
 </main>

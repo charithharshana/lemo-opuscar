@@ -33,6 +33,7 @@ import {
   narrationErrorMessage,
   narrationEstimateSeconds,
   narrationFailed,
+  narrationImportedText,
   narrationLineId,
   narrationPaidText,
   narrationRequest,
@@ -48,6 +49,7 @@ import {
   sanitizeSettings,
   saveSavedSettings,
   savedSettingsPayload,
+  translationErrorMessage,
   sentPromptStale,
   settingsEqual,
   settingsFromValues,
@@ -610,6 +612,8 @@ test('the composer only calls the same-origin local service', () => {
   assert.equal(API.narrationStop, '/api/composer/narration/stop');
   assert.equal(API.narrationTakes, '/api/composer/narration/takes');
   assert.equal(API.narrationAudio, '/api/composer/narration/audio');
+  assert.equal(API.narrationTranslation, '/api/composer/narration/translation');
+  assert.equal(API.narrationTranslate, '/api/composer/narration/translate');
   assert.doesNotMatch(source, /https?:\/\//);
   assert.doesNotMatch(source, /a6api|ai33\.pro|images\/generations|text-to-speech/i);
   assert.doesNotMatch(source, /A6_API|AI33_API/);
@@ -654,6 +658,27 @@ test('narration helpers count sentences and name the exact paid voice', () => {
   assert.equal(narrationEstimateSeconds(26), 10);
   assert.equal(formatNarrationClock(0), '0:00');
   assert.equal(formatNarrationClock(65), '1:05');
+});
+
+test('legacy saved lines become editable source text instead of a blank editor', () => {
+  const lines = Array.from({ length: 36 }, (_, index) => ({
+    id: `l${String(index + 1).padStart(3, '0')}`,
+    text: `Sentence ${index + 1} has enough words to stand alone.`
+  }));
+  const text = narrationImportedText(lines);
+  assert.equal((text.match(/Sentence /g) || []).length, 36);
+  assert.match(text, /^Sentence 1 /);
+  assert.match(text, /Sentence 36 /);
+  assert.equal(narrationImportedText(null), '');
+  assert.equal(narrationImportedText([{ text: ' A ' }, { text: '' }, { text: 'B.' }]), 'A B.');
+});
+
+test('translation errors say when A6 is unavailable without a token', () => {
+  assert.match(translationErrorMessage({ status: 0 }), /local launcher/i);
+  assert.match(translationErrorMessage({ status: 404 }), /no A6 translation endpoint/i);
+  assert.match(translationErrorMessage({ status: 503, message: 'A6_API is not set; Sinhala translation is unavailable.' }), /A6_API/);
+  assert.equal(translationErrorMessage({ status: 502, message: 'A6 rejected the API key.' }), 'A6 rejected the API key.');
+  assert.doesNotMatch(translationErrorMessage({ status: 503, message: 'A6_API is not set.' }), /Bearer|sk-/);
 });
 
 test('narration requests carry an exact paid confirmation and no token', () => {

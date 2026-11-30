@@ -130,6 +130,14 @@ class ComposerHandler(Handler):
             except Exception:
                 return self._json(500, {'error': 'narration is unavailable'})
             return self._json(200, payload)
+        if route == '/api/composer/narration/translation':
+            try:
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                refresh = (query.get('refresh') or [''])[0] == '1'
+                payload = api.translation_catalog(refresh=refresh)
+            except Exception:
+                return self._json(500, {'error': 'translation catalogue is unavailable'})
+            return self._json(200, payload)
         if route == '/api/composer/narration/status':
             try:
                 project = composer_api.parse_narration_project_query(
@@ -256,6 +264,7 @@ class ComposerHandler(Handler):
             '/api/composer/narration',
             '/api/composer/narration/source',
             '/api/composer/narration/stop',
+            '/api/composer/narration/translate',
         ):
             return self._json(405, {'error': 'method not allowed'})
         if not composer_api.host_header_allowed(self.headers.get('Host'), self.server.server_port):
@@ -287,6 +296,15 @@ class ComposerHandler(Handler):
                 return self._json(error.status, {'error': error.message})
             except Exception:
                 return self._json(500, {'error': 'could not save the narration source'})
+            return self._json(200, result)
+        if route == '/api/composer/narration/translate':
+            try:
+                payload = self._read_json_body(composer_api.NARRATION_BODY_LIMIT)
+                result = api.translate_narration(payload)
+            except composer_api.NarrationError as error:
+                return self._json(error.status, {'error': error.message})
+            except Exception:
+                return self._json(500, {'error': 'translation is unavailable'})
             return self._json(200, result)
         if route == '/api/composer/narration/stop':
             try:
