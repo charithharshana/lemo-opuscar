@@ -546,6 +546,64 @@ export function narrationWordAt(words = [], time = 0) {
   return found;
 }
 
+const TRANSLATION_LINE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function narrationWordKey(value) {
+  return String(value ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+export function narrationScriptTokens(text = '') {
+  const tokens = [];
+  const pattern = /[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*/g;
+  const value = String(text ?? '');
+  let match;
+  while ((match = pattern.exec(value))) {
+    tokens.push({ text: match[0], index: match.index });
+  }
+  return tokens;
+}
+
+export function narrationScriptAlignment(scriptText = '', words = []) {
+  const script = narrationScriptTokens(scriptText).map(token => narrationWordKey(token.text));
+  const heard = (Array.isArray(words) ? words : []).map(word => narrationWordKey(word && word[0]));
+  const alignment = new Array(heard.length).fill(-1);
+  let scriptIndex = 0;
+  for (let wordIndex = 0; wordIndex < heard.length; wordIndex += 1) {
+    const token = heard[wordIndex];
+    if (!token) continue;
+    let match = -1;
+    for (let index = scriptIndex; index < script.length; index += 1) {
+      if (script[index] === token) {
+        match = index;
+        break;
+      }
+    }
+    if (match < 0) continue;
+    alignment[wordIndex] = match;
+    scriptIndex = match + 1;
+  }
+  return alignment;
+}
+
+export function normalizeTranslationSegments(value, lines = []) {
+  const source = (Array.isArray(lines) ? lines : [])
+    .map(line => ({ id: one(line && line.id), text: exact(line && line.text) }))
+    .filter(line => line.id && TRANSLATION_LINE_ID_RE.test(line.id));
+  const order = new Map(source.map((line, index) => [line.id, index]));
+  const seen = new Set();
+  const segments = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const id = one(item && item.id);
+    const text = exact(item && item.text);
+    if (!id || !text || !TRANSLATION_LINE_ID_RE.test(id) || seen.has(id)) continue;
+    if (order.size && !order.has(id)) continue;
+    seen.add(id);
+    segments.push({ id, text, order: order.has(id) ? order.get(id) : segments.length });
+  }
+  segments.sort((a, b) => a.order - b.order);
+  return segments.map(({ id, text }) => ({ id, text }));
+}
+
 export function narrationErrorMessage(status, error = '') {
   if (status === 0) return 'Can’t reach the local launcher. Start it and retry.';
   if (status === 401 || status === 403) return 'The local launcher rejected the narration session. Retry to get a new session.';
@@ -945,6 +1003,7 @@ function init() {
   const narrationTranslationState = byId('narration-translation-state');
   const narrationTranslationOutput = byId('narration-translation-output');
   const narrationTranslationEmpty = byId('narration-translation-empty');
+  const narrationTranslationLines = byId('narration-translation-lines');
   const narrationTranslationText = byId('narration-translation-text');
   const ideas = document.querySelectorAll('[data-idea]');
 
@@ -1019,6 +1078,9 @@ function init() {
         outputModel: '',
         outputModelName: '',
         outputSource: '',
+        segments: [],
+        alignment: '',
+        warning: '',
         stale: false,
         requestId: 0
       }
@@ -1345,6 +1407,9 @@ function init() {
     translation.outputModel = '';
     translation.outputModelName = '';
     translation.outputSource = '';
+    translation.segments = [];
+    translation.alignment = '';
+    translation.warning = '';
     translation.stale = false;
   };
 
@@ -1375,13 +1440,37 @@ function init() {
   const renderTranslationOutput = () => {
     const translation = state.narration.translation;
     const hasOutput = !!translation.output;
-    if (narrationTranslationText) {
-      narrationTranslationText.textContent = translation.output;
-      narrationTranslationText.hidden = !hasOutput;
+    const hasSegments = hasOutput && translation.segments.length > 0;
+    if (narrationTranslationLines) {
+      narrationTranslationLines.replaceChildren(...translation.segments.map(segment => {
+        const line = document.createElement('li');
+        line.className = 'cp-narration-translation-line';
+        line.dataset.lineId = segment.id;
+        line.dataset.translationLineId = segment.id;
+        line.lang = 'si';
+        line.textContent = segment.text;
+        return line;
+      }));
+      narrationTranslationLines.hidden = !hasSegments;
     }
-    if (narrationTranslationEmpty) narrationTranslationEmpty.hidden = hasOutput;
+    if (narrationTranslationText) {
+      narrationTranslationText.textContent = hasSegments ? '' : translation.output;
+      narrationTranslationText.hidden = !hasOutput || hasSegments;
+    }
+    if (narrationTranslationEmpty) {
+      narrationTranslationEmpty.hidden = hasOutput;
+      if (!hasOutput) {
+        narrationTranslationEmpty.textContent = translation.busy
+          ? 'Translating the English source into Sinhala…'
+          : !translation.available && !translation.loading
+            ? 'A6 translation is unavailable. Check the local launcher and refresh models.'
+            : 'No translation yet. Use Translate in the toolbar to preview Sinhala here. View only; session only; not saved.';
+      }
+    }
     if (narrationTranslationOutput) {
       narrationTranslationOutput.dataset.empty = hasOutput ? 'false' : 'true';
+      narrationTranslationOutput.dataset.alignment = translation.alignment || 'none';
+      narrationTranslationOutput.dataset.stale = translation.stale ? 'true' : 'false';
       narrationTranslationOutput.setAttribute('aria-busy', translation.busy ? 'true' : 'false');
     }
     if (narrationTranslationState) {
@@ -1393,7 +1482,7 @@ function init() {
       } else if (translation.output) {
         text = translation.stale
           ? 'Source changed. Translate again.'
-          : `Translated with ${translation.outputModelName}.`;
+          : `Translated with ${translation.outputModelName}.${translation.warning ? ` ${translation.warning}` : ''}`;
         kind = translation.stale ? 'dirty' : 'saved';
       } else if (!translation.available && !translation.loading) {
         text = 'A6 translation unavailable.';
@@ -1417,11 +1506,13 @@ function init() {
     if (narrationTranslateRefresh) {
       narrationTranslateRefresh.disabled = translation.loading || translation.busy;
     }
+    const wasStale = translation.stale;
     if (translation.output && translation.outputSource !== narrationSourceText()) {
       translation.stale = true;
     } else if (translation.output) {
       translation.stale = false;
     }
+    if (wasStale !== translation.stale) renderNarrationTakes();
     let statusText = '';
     let kind = '';
     if (translation.loading) {
@@ -1513,31 +1604,44 @@ function init() {
     translation.outputModel = '';
     translation.outputModelName = '';
     translation.outputSource = '';
+    translation.segments = [];
+    translation.alignment = '';
+    translation.warning = '';
     translation.stale = false;
     updateTranslationUi();
+    renderNarrationTakes();
     try {
-      const data = await postNarration(API.narrationTranslate, {
-        text,
-        model,
-        language: 'si'
-      });
+      const lines = (state.narration.segments || [])
+        .map(line => ({ id: one(line && line.id), text: exact(line && line.text) }))
+        .filter(line => line.id && line.text);
+      const payload = { text, model, language: 'si' };
+      if (lines.length) payload.lines = lines;
+      const data = await postNarration(API.narrationTranslate, payload);
       if (requestId !== translation.requestId || state.narration.project !== project) return;
       const output = exact(data && data.translation);
       if (!output) {
         throw new ApiError('A6 returned an empty translation.', { status: 200, reachable: true });
       }
+      const segments = normalizeTranslationSegments(data && data.segments, state.narration.segments);
       translation.output = output;
       translation.outputModel = one(data.model) || model;
       translation.outputModelName = exact(data.modelName) || translationModelLabel(model);
       translation.outputSource = text;
+      translation.segments = segments;
+      translation.alignment = one(data && data.alignment) || (segments.length ? 'line' : 'none');
+      translation.warning = exact(data && data.alignmentWarning);
       translation.stale = narrationSourceText() !== text;
     } catch (e) {
       if (requestId !== translation.requestId || state.narration.project !== project) return;
       translation.error = translationErrorMessage(e);
+      translation.segments = [];
+      translation.alignment = '';
+      translation.warning = '';
     } finally {
       if (requestId === translation.requestId && state.narration.project === project) {
         translation.busy = false;
         updateTranslationUi();
+        renderNarrationTakes();
       }
     }
   };
@@ -1806,8 +1910,56 @@ function init() {
     })
     .filter(Boolean);
 
+  const translationSegmentForTake = takeId => {
+    const translation = state.narration.translation;
+    if (!translation.output || translation.stale || !translation.segments.length) return null;
+    return translation.segments.find(segment => segment.id === takeId) || null;
+  };
+
+  const translationEmptyText = () => {
+    const translation = state.narration.translation;
+    if (translation.busy) return 'Translating Sinhala…';
+    if (translation.stale) return 'Translation is out of date. Translate again to compare.';
+    if (!translation.output) {
+      if (translation.error) return translation.error;
+      return !translation.checked || translation.available
+        ? 'No Sinhala translation yet. Use Translate to compare this line.'
+        : 'A6 translation is unavailable.';
+    }
+    if (!translation.segments.length) {
+      return 'Line-by-line Sinhala alignment is unavailable for this translation.';
+    }
+    return 'No matching Sinhala line for this take. Translate again after saving the source.';
+  };
+
+  const appendScriptWords = (container, text) => {
+    const value = exact(text);
+    const tokens = narrationScriptTokens(value);
+    if (!tokens.length) {
+      container.textContent = value;
+      return;
+    }
+    let cursor = 0;
+    tokens.forEach((token, index) => {
+      if (token.index > cursor) {
+        container.appendChild(document.createTextNode(value.slice(cursor, token.index)));
+      }
+      const span = document.createElement('span');
+      span.className = 'cp-word cp-script-word';
+      span.dataset.scriptIndex = String(index);
+      span.dataset.scriptWord = token.text.toLowerCase();
+      span.textContent = token.text;
+      container.appendChild(span);
+      cursor = token.index + token.text.length;
+    });
+    if (cursor < value.length) {
+      container.appendChild(document.createTextNode(value.slice(cursor)));
+    }
+  };
+
   const renderNarrationTakes = () => {
     if (!narrationTakesBox) return;
+    state.narration.activeWord = -1;
     const takes = state.narration.takes;
     narrationTakesBox.replaceChildren(...takes.map((take, takeIndex) => {
       const row = document.createElement('li');
@@ -1863,9 +2015,33 @@ function init() {
       const scriptLabel = document.createElement('span');
       scriptLabel.className = 'cp-take-label';
       scriptLabel.textContent = 'English script';
-      const scriptText = document.createElement('span');
-      scriptText.textContent = take.text;
+      const scriptText = document.createElement('p');
+      scriptText.className = 'cp-take-script-words';
+      appendScriptWords(scriptText, take.text);
       script.append(scriptLabel, scriptText);
+      const sinhala = document.createElement('div');
+      sinhala.className = 'cp-take-sinhala';
+      const sinhalaLabel = document.createElement('span');
+      sinhalaLabel.className = 'cp-take-label';
+      sinhalaLabel.textContent = 'Sinhala translation';
+      const segment = translationSegmentForTake(take.id);
+      if (segment) {
+        const lineWrap = document.createElement('p');
+        lineWrap.className = 'cp-take-sinhala-text';
+        const line = document.createElement('span');
+        line.className = 'cp-take-translation-line';
+        line.lang = 'si';
+        line.dataset.translationLineId = segment.id;
+        line.dataset.lineId = segment.id;
+        line.textContent = segment.text;
+        lineWrap.appendChild(line);
+        sinhala.append(sinhalaLabel, lineWrap);
+      } else {
+        const empty = document.createElement('span');
+        empty.className = 'cp-take-empty';
+        empty.textContent = translationEmptyText();
+        sinhala.append(sinhalaLabel, empty);
+      }
       const heard = document.createElement('div');
       heard.className = 'cp-take-heard';
       const heardLabel = document.createElement('span');
@@ -1891,8 +2067,8 @@ function init() {
         else empty.textContent = 'Generate this line to hear it.';
         heard.appendChild(empty);
       }
-      grid.append(script, heard);
-      row.append(head, grid);
+      grid.append(script, sinhala);
+      row.append(head, grid, heard);
       return row;
     }));
   };
@@ -1911,8 +2087,8 @@ function init() {
   const clearNarrationWordHighlight = () => {
     state.narration.activeWord = -1;
     if (!narrationTakesBox) return;
-    narrationTakesBox.querySelectorAll('[data-word-index].is-active').forEach(word => {
-      word.classList.remove('is-active');
+    narrationTakesBox.querySelectorAll('.is-active').forEach(element => {
+      element.classList.remove('is-active');
     });
   };
 
@@ -1969,6 +2145,19 @@ function init() {
     row.querySelectorAll('[data-word-index]').forEach(word => {
       word.classList.toggle('is-active', Number(word.dataset.wordIndex) === index);
     });
+    const take = state.narration.takes.find(item => item.id === state.narration.currentLine);
+    const alignment = take
+      ? narrationScriptAlignment(
+        take.text,
+        take.asr && Array.isArray(take.asr.words) ? take.asr.words : []
+      )
+      : [];
+    const scriptIndex = index >= 0 && index < alignment.length ? alignment[index] : -1;
+    row.querySelectorAll('[data-script-index]').forEach(word => {
+      word.classList.toggle('is-active', Number(word.dataset.scriptIndex) === scriptIndex);
+    });
+    const line = row.querySelector('[data-translation-line-id]');
+    if (line) line.classList.toggle('is-active', index >= 0);
   };
 
   const loadNarrationTakes = async () => {
@@ -3021,7 +3210,7 @@ function init() {
       const position = state.narration.takes.findIndex(item => item.id === take.id) + 1;
       state.narration.currentLine = take.id;
       state.narration.currentWords = take.asr && Array.isArray(take.asr.words) ? take.asr.words : [];
-      state.narration.activeWord = -1;
+      clearNarrationWordHighlight();
       updateNarrationTakeState();
       if (narrationAudioLabel) {
         narrationAudioLabel.textContent = `Playing line ${position} · ${narrationVoiceLabel(narrationVoiceValue())}`;

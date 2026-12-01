@@ -57,6 +57,19 @@ A6_TRANSLATION_SYSTEM_PROMPT = (
     "Do not add or remove information, and do not add headings, notes, explanations, "
     "or quotation marks. Return only the Sinhala translation."
 )
+A6_TRANSLATION_LINE_SYSTEM_PROMPT = (
+    "You translate English voice-over scripts into clear, simple, natural Sinhala, "
+    "one line at a time. Keep the exact meaning, order, names, and numbers. Do not "
+    "add or remove information, and do not add headings, notes, or explanations. "
+    "You receive a JSON array of lines with stable ids. Return only a JSON array of "
+    "objects in the same order with the same ids, each object shaped like "
+    "{\"id\": \"...\", \"text\": \"Sinhala translation of exactly that line\"}. "
+    "Never merge, split, reorder, or omit a line."
+)
+A6_TRANSLATION_LINE_USER_PROMPT = (
+    "Translate each English line below into Sinhala. Return JSON only, as the array "
+    "described in the system message."
+)
 UPLOAD_LIMIT = 100 * 1024 * 1024
 UPLOAD_CHUNK = 64 * 1024
 FILENAME_BYTES = 160
@@ -517,6 +530,169 @@ def normalize_narration_lines(value: Any) -> list[dict[str, Any]]:
         lines.append(line)
         seen.add(line_id)
     return lines
+
+
+def _client_translation_lines(value: Any, text: str) -> list[dict[str, str]] | None:
+    if not isinstance(value, list) or not value or len(value) > NARRATION_MAX_LINES:
+        return None
+    lines: list[dict[str, str]] = []
+    seen: set[str] = set()
+    total = 0
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        try:
+            line_id = _safe_narration_line_id(item.get("id"))
+        except NarrationError:
+            return None
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return None
+        line_text = re.sub(r"\s+", " ", raw_text).strip()
+        if len(line_text) > NARRATION_MAX_TEXT_CHARS or line_id in seen:
+            return None
+        seen.add(line_id)
+        total += len(line_text)
+        if total > NARRATION_MAX_TOTAL_CHARS:
+            return None
+        lines.append({"id": line_id, "text": line_text})
+    joined = re.sub(r"\s+", " ", " ".join(line["text"] for line in lines)).strip()
+    if joined != re.sub(r"\s+", " ", text).strip():
+        return None
+    return lines
+
+
+def _translation_line_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _translation_json(content: str) -> Any:
+    value = content.strip()
+    fenced = re.search(
+        r"```[A-Za-z0-9_-]*\s*(.*?)```", value, re.DOTALL | re.IGNORECASE
+    )
+    if fenced:
+        value = fenced.group(1).strip()
+    try:
+        return json.loads(value)
+    except ValueError:
+        pass
+    for opener, closer in (("[", "]"), ("{", "}")):
+        start = value.find(opener)
+        end = value.rfind(closer)
+        if 0 <= start < end:
+            try:
+                return json.loads(value[start : end + 1])
+            except ValueError:
+                continue
+    return None
+
+
+def _structured_translation_segments(
+    value: Any, lines: list[dict[str, str]]
+) -> tuple[list[dict[str, str]] | None, str]:
+    payload = value
+    if isinstance(payload, dict):
+        for key in ("segments", "lines", "translations"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                payload = candidate
+                break
+        else:
+            expected = {line["id"] for line in lines}
+            if set(payload) == expected and all(
+                _translation_line_text(item) for item in payload.values()
+            ):
+                return (
+                    [
+                        {"id": line["id"], "text": payload[line["id"]].strip()}
+                        for line in lines
+                    ],
+                    "ids",
+                )
+            if any(
+                key in payload for key in ("id", "text", "translation", "sinhala")
+            ):
+                payload = [payload]
+    if not isinstance(payload, list) or not payload:
+        return None, "none"
+    if all(isinstance(item, str) for item in payload):
+        if len(payload) != len(lines):
+            return None, "none"
+        segments = [
+            {"id": line["id"], "text": item.strip()}
+            for line, item in zip(lines, payload)
+        ]
+        if any(not segment["text"] for segment in segments):
+            return None, "none"
+        return segments, "order"
+    if not all(isinstance(item, dict) for item in payload):
+        return None, "none"
+    ids = [str(item.get("id") or "").strip() for item in payload]
+    if any(ids):
+        if not all(ids):
+            return None, "none"
+        by_id: dict[str, str] = {}
+        for item, line_id in zip(payload, ids):
+            if line_id in by_id:
+                return None, "none"
+            text = _translation_line_text(
+                item.get("text") or item.get("translation") or item.get("sinhala")
+            )
+            if not text:
+                return None, "none"
+            by_id[line_id] = text
+        if set(by_id) != {line["id"] for line in lines}:
+            return None, "none"
+        return (
+            [{"id": line["id"], "text": by_id[line["id"]]} for line in lines],
+            "ids",
+        )
+    if len(payload) != len(lines):
+        return None, "none"
+    texts = [
+        _translation_line_text(
+            item.get("text") or item.get("translation") or item.get("sinhala")
+        )
+        for item in payload
+    ]
+    if any(not text for text in texts):
+        return None, "none"
+    return [
+        {"id": line["id"], "text": text} for line, text in zip(lines, texts)
+    ], "order"
+
+
+def _translation_full_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("segments", "lines", "translations"):
+            candidate = value.get(key)
+            if isinstance(candidate, list):
+                text = _translation_full_text(candidate)
+                if text:
+                    return text
+        for key in ("text", "translation", "sinhala"):
+            candidate = value.get(key)
+            if isinstance(candidate, str):
+                return candidate.strip()
+        return ""
+    if isinstance(value, list):
+        parts = [_translation_full_text(item) for item in value]
+        return "\n".join(part for part in parts if part)
+    return ""
+
+
+def _plain_translation_segments(
+    content: str, lines: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    parts = [part.strip() for part in content.splitlines() if part.strip()]
+    if not parts or len(parts) != len(lines):
+        return []
+    return [
+        {"id": line["id"], "text": part} for line, part in zip(lines, parts)
+    ]
 
 
 def normalize_narration_voice(value: Any) -> dict[str, str]:
@@ -1245,18 +1421,38 @@ class ComposerAPI:
             token = ""
         if not token:
             raise NarrationError("A6_API is not set; Sinhala translation is unavailable.", 503)
+        line_value = payload.get("lines")
+        if line_value is None:
+            line_value = payload.get("segments")
+        lines = _client_translation_lines(line_value, text)
+        line_source = "client"
+        if lines is None:
+            line_source = "derived"
+            try:
+                lines = narration_source.build_narration_source(text)["lines"]
+            except narration_source.SourceError:
+                lines = []
+                line_source = "none"
+        if lines:
+            line_payload = json.dumps(
+                [{"id": line["id"], "text": line["text"]} for line in lines],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            system_prompt = A6_TRANSLATION_LINE_SYSTEM_PROMPT
+            user_prompt = f"{A6_TRANSLATION_LINE_USER_PROMPT}\n\n{line_payload}"
+        else:
+            system_prompt = A6_TRANSLATION_SYSTEM_PROMPT
+            user_prompt = f"Translate this English voice-over into Sinhala:\n\n{text}"
         body = {
             "model": model,
             "messages": [
-                {"role": "system", "content": A6_TRANSLATION_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"Translate this English voice-over into Sinhala:\n\n{text}",
-                },
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.2,
             "max_tokens": min(
-                A6_TRANSLATION_MAX_TOKENS, max(4096, len(text) // 2 + 1024)
+                A6_TRANSLATION_MAX_TOKENS, max(4096, len(text) // 2 + 2048)
             ),
             "stream": False,
         }
@@ -1279,8 +1475,43 @@ class ComposerAPI:
                 "The A6 translation was cut off; shorten the source and try again.", 502
             )
         translation = content.strip()
+        segments: list[dict[str, str]] = []
+        alignment = "none"
+        warning = "Line-by-line alignment is unavailable for this source."
+        if lines:
+            structured = _translation_json(translation)
+            if structured is not None:
+                parsed, mode = _structured_translation_segments(structured, lines)
+                if parsed:
+                    segments = parsed
+                    alignment = "line" if mode == "ids" else "positional"
+                else:
+                    fallback_text = _translation_full_text(structured)
+                    if fallback_text:
+                        translation = fallback_text
+            elif not translation.lstrip().startswith(("[", "{")):
+                segments = _plain_translation_segments(translation, lines)
+                if segments:
+                    alignment = "positional"
+            if alignment == "positional":
+                warning = (
+                    "Lines were matched by position because the model did not return "
+                    "matching line ids; verify the Sinhala lines against the audio."
+                )
+            elif alignment == "none":
+                warning = (
+                    "Line-by-line alignment is unavailable for this translation; "
+                    "showing one Sinhala block."
+                )
+        if segments:
+            translation = "\n".join(segment["text"] for segment in segments)
         return {
             "translation": translation,
+            "segments": segments,
+            "alignment": alignment,
+            "alignmentWarning": warning,
+            "lineCount": len(lines),
+            "lineSource": line_source,
             "model": model,
             "modelName": model_names[model],
             "language": A6_TRANSLATION_LANGUAGE,

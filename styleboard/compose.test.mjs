@@ -37,12 +37,15 @@ import {
   narrationLineId,
   narrationPaidText,
   narrationRequest,
+  narrationScriptAlignment,
+  narrationScriptTokens,
   narrationSentenceCount,
   narrationUnfinished,
   narrationVoiceLabel,
   narrationWordAt,
   narrationWordCount,
   newBriefPlan,
+  normalizeTranslationSegments,
   normalizeImageModel,
   projectSlugFor,
   runtimeLine,
@@ -733,6 +736,80 @@ test('narration review helpers find unfinished lines and word timings', () => {
   assert.equal(narrationWordAt(words, 1.0), -1);
   assert.equal(narrationWordAt(words, 1.3), 2);
   assert.equal(narrationWordAt(words, 9), -1);
+});
+
+test('script words align greedily to Whisper word timings', () => {
+  const script = 'Well, hello world again.';
+  const words = [
+    ['Well,', 0, 0.2],
+    ['hello', 0.2, 0.5],
+    ['wurld', 0.5, 0.8],
+    ['again', 0.9, 1.2]
+  ];
+  assert.deepEqual(narrationScriptAlignment(script, words), [0, 1, -1, 3]);
+  assert.equal(narrationScriptTokens(script).length, 4);
+  assert.equal(narrationScriptTokens("Don't stop, now.").length, 3);
+  assert.deepEqual(narrationScriptAlignment('One two three', []), []);
+  assert.deepEqual(
+    narrationScriptAlignment('One three', [['one', 0, 0.2], ['two', 0.2, 0.4], ['three', 0.4, 0.6]]),
+    [0, -1, 1]
+  );
+  assert.deepEqual(
+    narrationScriptAlignment('One two', [['ONE', 0, 0.2], ['two!', 0.2, 0.4]]),
+    [0, 1]
+  );
+  assert.deepEqual(
+    narrationScriptAlignment('One two', [
+      ['um', 0, 0.1],
+      ['one', 0.1, 0.3],
+      ['two', 0.3, 0.5]
+    ]),
+    [-1, 0, 1]
+  );
+});
+
+test('translation segments stay tied to stable source line ids', () => {
+  const lines = [
+    { id: 'l001', text: 'One.' },
+    { id: 'l002', text: 'Two.' }
+  ];
+  assert.deepEqual(
+    normalizeTranslationSegments([
+      { id: 'l002', text: ' දෙක ' },
+      { id: 'bad/id', text: 'unsafe' },
+      { id: 'l001', text: ' එක ' },
+      { id: 'l001', text: 'duplicate' }
+    ], lines),
+    [
+      { id: 'l001', text: 'එක' },
+      { id: 'l002', text: 'දෙක' }
+    ]
+  );
+  assert.deepEqual(normalizeTranslationSegments([{ id: 'l003', text: 'x' }], lines), []);
+  assert.deepEqual(
+    normalizeTranslationSegments([{ id: 'l001', text: 'x' }], []),
+    [{ id: 'l001', text: 'x' }]
+  );
+});
+
+test('narration review compares English and Sinhala with line-targeted words', () => {
+  const source = readFileSync(new URL('./assets/compose.js', import.meta.url), 'utf8');
+  assert.match(source, /English script/);
+  assert.match(source, /Sinhala translation/);
+  assert.match(source, /Local transcript/);
+  assert.match(source, /dataset\.translationLineId/);
+  assert.match(source, /dataset\.scriptIndex/);
+  assert.match(source, /dataset\.wordIndex/);
+  assert.match(source, /cp-take-heard/);
+  assert.match(source, /narrationTranslationLines\.hidden = !hasSegments/);
+  assert.match(source, /narrationTranslationText\.textContent = hasSegments \? '' : translation\.output/);
+  const render = source.slice(
+    source.indexOf('const renderNarrationTakes'),
+    source.indexOf('const updateNarrationTakeState')
+  );
+  assert.match(render, /grid\.append\(script, sinhala\)/);
+  assert.match(render, /row\.append\(head, grid, heard\)/);
+  assert.doesNotMatch(render, /grid\.append\(script, heard\)/);
 });
 
 test('narration line ids avoid collisions and stay safe', () => {

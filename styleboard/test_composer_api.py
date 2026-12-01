@@ -1010,6 +1010,125 @@ class NarrationJobTest(unittest.TestCase):
         self.assertNotIn('fake-a6-token', caught.exception.message)
         self.assertNotIn('upstream secret detail', caught.exception.message)
 
+    def test_translation_maps_client_lines_by_id_in_one_request(self):
+        lines = [
+            {'id': 'l001', 'text': 'First sentence with enough words to stand alone.'},
+            {'id': 'l002', 'text': 'Second sentence with enough words to stand alone.'},
+        ]
+        fake = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation=json.dumps(
+                [
+                    {'id': 'l002', 'text': 'දෙවන වාක්‍යය.'},
+                    {'id': 'l001', 'text': 'පළමු වාක්‍යය.'},
+                ],
+                ensure_ascii=False,
+            ),
+        )
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        result = api.translate_narration({
+            'text': self.DEFAULT_SOURCE,
+            'lines': lines,
+            'model': 'gemini-3.8-flash',
+            'language': 'si',
+        })
+        self.assertEqual(
+            result['segments'],
+            [
+                {'id': 'l001', 'text': 'පළමු වාක්‍යය.'},
+                {'id': 'l002', 'text': 'දෙවන වාක්‍යය.'},
+            ],
+        )
+        self.assertEqual(result['translation'], 'පළමු වාක්‍යය.\nදෙවන වාක්‍යය.')
+        self.assertEqual(result['alignment'], 'line')
+        self.assertEqual(result['lineCount'], 2)
+        self.assertEqual(len(fake.requests), 2)
+        body = json.loads(fake.requests[1][0].data.decode('utf-8'))
+        self.assertIn('l001', body['messages'][1]['content'])
+        self.assertIn('l002', body['messages'][1]['content'])
+        self.assertIn('JSON', body['messages'][0]['content'])
+        self.assertNotIn('fake-a6-token', json.dumps(result, ensure_ascii=False))
+
+    def test_translation_positional_fallback_needs_a_matching_line_count(self):
+        lines = [
+            {'id': 'l001', 'text': 'First sentence with enough words to stand alone.'},
+            {'id': 'l002', 'text': 'Second sentence with enough words to stand alone.'},
+        ]
+        fake = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation='පළමු වාක්‍යය.\nදෙවන වාක්‍යය.',
+        )
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        result = api.translate_narration({'text': self.DEFAULT_SOURCE, 'lines': lines})
+        self.assertEqual(
+            result['segments'],
+            [
+                {'id': 'l001', 'text': 'පළමු වාක්‍යය.'},
+                {'id': 'l002', 'text': 'දෙවන වාක්‍යය.'},
+            ],
+        )
+        self.assertEqual(result['alignment'], 'positional')
+        self.assertIn('position', result['alignmentWarning'].lower())
+
+        fake = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation='තනි පරිවර්තනය.',
+        )
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        result = api.translate_narration({'text': self.DEFAULT_SOURCE, 'lines': lines})
+        self.assertEqual(result['segments'], [])
+        self.assertEqual(result['alignment'], 'none')
+        self.assertTrue(result['alignmentWarning'])
+
+        fake = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation=json.dumps(
+                [
+                    {'id': 'wrong-1', 'text': 'පළමු වාක්‍යය.'},
+                    {'id': 'wrong-2', 'text': 'දෙවන වාක්‍යය.'},
+                ],
+                ensure_ascii=False,
+            ),
+        )
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        result = api.translate_narration({'text': self.DEFAULT_SOURCE, 'lines': lines})
+        self.assertEqual(result['segments'], [])
+        self.assertEqual(result['alignment'], 'none')
+        self.assertEqual(result['translation'], 'පළමු වාක්‍යය.\nදෙවන වාක්‍යය.')
+        self.assertNotIn('wrong-1', json.dumps(result, ensure_ascii=False))
+
+    def test_translation_derives_line_ids_when_client_lines_are_missing_or_unsafe(self):
+        derived = composer_api.narration_source.build_narration_source(self.DEFAULT_SOURCE)['lines']
+        fake = _FakeA6(
+            catalog=[_a6_model('gemini-3.8-flash')],
+            translation=json.dumps(
+                [
+                    {'id': line['id'], 'text': f'පරිවර්තනය {index + 1}.'}
+                    for index, line in enumerate(derived)
+                ],
+                ensure_ascii=False,
+            ),
+        )
+        api = self.make_api(a6_token_provider=lambda: 'fake-a6-token', a6_opener=fake)
+        unsafe = [
+            None,
+            [{'id': '../evil', 'text': 'First sentence with enough words to stand alone.'}],
+            [{'id': 'l001', 'text': 'This does not match the source text.'}],
+        ]
+        for client_lines in unsafe:
+            with self.subTest(client_lines=client_lines):
+                result = api.translate_narration({
+                    'text': self.DEFAULT_SOURCE,
+                    'lines': client_lines,
+                })
+                self.assertEqual(
+                    [segment['id'] for segment in result['segments']],
+                    [line['id'] for line in derived],
+                )
+                self.assertEqual(result['alignment'], 'line')
+                self.assertNotIn('../evil', json.dumps(result, ensure_ascii=False))
+                self.assertNotIn('fake-a6-token', json.dumps(result, ensure_ascii=False))
+
     def test_saving_over_a_corrupt_source_repairs_it(self):
         voice = self.project / 'voice'
         voice.mkdir(parents=True, exist_ok=True)
@@ -1527,6 +1646,36 @@ class NarrationHttpTest(unittest.TestCase):
         self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
         saved = json.loads((self.project / 'voice' / 'source.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['text'], self.source['text'])
+
+    def test_translate_route_returns_line_mapped_segments_without_the_token(self):
+        self.a6.translation = json.dumps(
+            [
+                {'id': self.source['lines'][0]['id'], 'text': 'පළමු වාක්‍යය.'},
+                {'id': self.source['lines'][1]['id'], 'text': 'දෙවන වාක්‍යය.'},
+            ],
+            ensure_ascii=False,
+        )
+        request_body = json.dumps({
+            'text': self.source['text'],
+            'lines': self.source['lines'],
+            'model': 'gemini-3.8-flash',
+            'language': 'si',
+        }).encode('utf-8')
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/narration/translate',
+            body=request_body,
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 200)
+        result = _json_body(data)
+        self.assertEqual(
+            [segment['id'] for segment in result['segments']],
+            [line['id'] for line in self.source['lines']],
+        )
+        self.assertEqual(result['alignment'], 'line')
+        self.assertEqual(result['segments'][1]['text'], 'දෙවන වාක්‍යය.')
+        self.assertNotIn(b'fake-a6-token', data)
 
     def test_stop_requires_token_and_a_running_job(self):
         status, headers, data = self.request('GET', '/api/composer/narration/stop?project=film')

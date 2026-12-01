@@ -82,6 +82,12 @@ NARRATION_STYLE = '''
 .cp-narration-translation-output { min-height: 0; max-height: 320px; padding: 12px; overflow: auto; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); }
 .cp-narration-translation-output[data-empty="true"] { padding: 15px; border-style: dashed; }
 .cp-narration-translation-output[data-empty="false"] { min-height: 148px; }
+.cp-narration-translation-output[data-stale="true"] { border-style: dashed; }
+.cp-narration-translation-lines { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.cp-narration-translation-lines[hidden] { display: none; }
+.cp-narration-translation-line { padding: 5px 0; border-bottom: 1px solid var(--cp-rule); color: var(--cp-ink); font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); font-size: 0.92rem; line-height: 1.7; overflow-wrap: anywhere; }
+.cp-narration-translation-line:first-child { padding-top: 0; }
+.cp-narration-translation-line:last-child { border-bottom: 0; padding-bottom: 0; }
 .cp-narration-translation-text { margin: 0; color: var(--cp-ink); font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); font-size: 0.92rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cp-narration-translation-empty { max-width: 34ch; margin: 0; color: var(--cp-muted); font-size: 0.78rem; line-height: 1.55; }
 .cp-narration-segments { margin: 6px 0 0; }
@@ -145,11 +151,16 @@ NARRATION_STYLE = '''
 .cp-take-badge[data-state="warn"] { background: #fff3e6; color: #8a4b00; }
 .cp-take-badge[data-state="error"] { background: #fdecea; color: var(--cp-bad); }
 .cp-take-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin-top: 5px; }
-.cp-take-script, .cp-take-heard { margin: 0; color: var(--cp-ink-2); font-size: 0.8125rem; line-height: 1.55; overflow-wrap: anywhere; }
+.cp-take-script, .cp-take-sinhala, .cp-take-heard { margin: 0; color: var(--cp-ink-2); font-size: 0.8125rem; line-height: 1.55; overflow-wrap: anywhere; }
 .cp-take-script { color: var(--cp-ink); }
+.cp-take-script-words, .cp-take-sinhala-text { margin: 0; }
+.cp-take-sinhala { font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); }
+.cp-take-heard { grid-column: 1 / -1; padding-top: 6px; border-top: 1px solid var(--cp-rule); }
 .cp-take-label { display: block; margin-bottom: 1px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; }
 .cp-word { border-radius: 3px; }
 .cp-word.is-active { background: var(--cp-ink); color: var(--cp-bg); }
+.cp-take-translation-line { border-radius: 3px; }
+.cp-take-translation-line.is-active { background: var(--cp-ink); color: var(--cp-bg); }
 .cp-take-empty { color: var(--cp-muted); font-size: 0.75rem; font-style: italic; }
 @media (min-width: 1000px) {
   .cp-narration-source-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -166,8 +177,9 @@ NARRATION_STYLE = '''
   .cp-take:first-child { padding-top: 0; }
   .cp-take-grid { gap: 0; }
   .cp-take-script { padding-right: 28px; }
-  .cp-take-heard { border-left: 1px solid var(--cp-rule); padding-left: 28px; }
-  .cp-take-script, .cp-take-heard { font-size: 0.875rem; line-height: 1.6; }
+  .cp-take-sinhala { border-left: 1px solid var(--cp-rule); padding-left: 28px; }
+  .cp-take-heard { margin-top: 8px; padding-top: 8px; }
+  .cp-take-script, .cp-take-sinhala, .cp-take-heard { font-size: 0.875rem; line-height: 1.6; }
 }
 @media (max-width: 1180px) {
   .cp-narration-toolbar-title { margin-right: 0; }
@@ -190,6 +202,7 @@ NARRATION_STYLE = '''
 }
 @media (max-width: 639px), (max-height: 720px) and (max-width: 1024px) {
   .cp-take-grid { grid-template-columns: minmax(0, 1fr); }
+  .cp-take-sinhala { padding-top: 6px; border-top: 1px solid var(--cp-rule); }
   #narration-source { min-height: 132px; font-size: 1rem; }
   .cp-narration-actions .cp-save, .cp-take-play, .cp-narration-segments summary { min-height: 40px; }
   #narration-panel .cp-field select,
@@ -546,6 +559,7 @@ def render(styles):
                 </div>
                 <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false" data-empty="true">
                   <p class="cp-narration-translation-empty" id="narration-translation-empty">No translation yet. Use Translate in the toolbar to preview Sinhala here. View only; session only; not saved.</p>
+                  <ol class="cp-narration-translation-lines" id="narration-translation-lines" aria-label="Sinhala translation lines" hidden></ol>
                   <pre class="cp-narration-translation-text" id="narration-translation-text" lang="si" tabindex="0" aria-label="Translated Sinhala text" hidden></pre>
                 </div>
               </div>

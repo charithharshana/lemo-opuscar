@@ -277,6 +277,18 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('Loading saved source', self.html)
         self.assertNotIn('No source saved.', self.html)
 
+    def test_translation_line_blocks_are_inspectable(self):
+        self.assertIn('class="cp-narration-translation-lines"', self.html)
+        self.assertIn('id="narration-translation-lines"', self.html)
+        self.assertIn('aria-label="Sinhala translation lines"', self.html)
+        self.assertLess(
+            self.html.index('id="narration-translation-lines"'),
+            self.html.index('id="narration-translation-text"'),
+        )
+        self.assertIn('.cp-take-grid { display: grid; grid-template-columns: repeat(2', self.html)
+        self.assertIn('.cp-take-heard { grid-column: 1 / -1;', self.html)
+        self.assertIn('.cp-take-sinhala', self.html)
+
     def test_sentence_lines_toolbar_holds_the_translation_controls(self):
         start = self.html.index('<div class="cp-narration-toolbar"')
         end = self.html.index('<p class="cp-help cp-narration-toolbar-help">', start)
