@@ -1,9 +1,18 @@
+import hashlib
 import html
 import os
 
 from site_config import REPO_URL
 
 E = html.escape
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.join(HERE, 'assets')
+CSS_FINGERPRINT_LENGTH = 12
+
+
+def css_fingerprint(name):
+    with open(os.path.join(ASSETS, name), 'rb') as handle:
+        return hashlib.sha256(handle.read()).hexdigest()[:CSS_FINGERPRINT_LENGTH]
 
 EVIDENCE_SLUGS = {'archive-lighttable', 'briefing-board', 'microscope', 'satellite-briefing', 'vintage-collage'}
 
@@ -15,6 +24,8 @@ IMAGE_MODELS = (
     ('gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst'),
 )
 DEFAULT_IMAGE_MODEL = 'gpt-image-2.6-flare'
+
+
 
 
 def groups(styles):
@@ -58,7 +69,9 @@ def image_model_options():
 def render(styles):
     count = len(styles)
     title = 'Composer · Lemo-Opuscar'
-    desc = 'Describe a film in your own words and compose a ready-to-copy production prompt for the Lemo-Opuscar video skill. Text only; no paid video, image, or voice call.'
+    desc = 'Describe a film in your own words and compose a ready-to-copy production prompt for the Lemo-Opuscar video skill. The prompt is text only; optional local narration runs through the local launcher after an explicit paid confirmation.'
+    compose_css = css_fingerprint('compose.css')
+    studio_css = css_fingerprint('studio.css')
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -71,7 +84,8 @@ def render(styles):
 <meta name="robots" content="noindex">
 <link rel="preload" href="../fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../assets/compose.css">
+<link rel="stylesheet" href="../assets/compose.css?v={compose_css}">
+<link rel="stylesheet" href="../assets/studio.css?v={studio_css}">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -88,7 +102,7 @@ def render(styles):
     </div>
   </div>
 </header>
-<p class="cp-sr-only" id="new-brief-help">Clears this topic, instructions, result, and attachments. Keeps your saved settings.</p>
+<p class="cp-sr-only" id="new-brief-help">Clears this topic, instructions, prompt, and attachments. Keeps your saved settings.</p>
 <main id="main" class="cp-main">
   <h1 class="cp-sr-only">Lemo-Opuscar Composer</h1>
   <div class="cp-stage" id="stage">
@@ -272,7 +286,273 @@ def render(styles):
         </div>
       </div>
     </form>
-    <p class="cp-scope">Built locally. Prompt text only. This page never calls a paid image or voice API; live voices and uploads need the local launcher.</p>
+    <div class="cp-workspaces" aria-label="Composer workspaces">
+      <details class="cp-workspace-card" id="narration-panel">
+        <summary class="cp-workspace-summary">
+          <span class="cp-workspace-chevron" aria-hidden="true"></span>
+          <span class="cp-workspace-name">Local narration</span>
+          <span class="cp-narration-service cp-workspace-meta" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</span>
+        </summary>
+        <div class="cp-narration">
+          <div class="cp-narration-head">
+            <div class="cp-narration-head-main">
+              <h2 class="cp-narration-title">Narration workspace</h2>
+            </div>
+            <p class="cp-narration-toolbar-count" id="narration-toolbar-count">Loading lines…</p>
+          </div>
+      <details class="cp-narration-utility" id="narration-utility">
+        <summary class="cp-narration-utility-summary">
+          <span class="cp-narration-utility-label">Project and translation</span>
+          <span class="cp-narration-utility-meta" id="narration-utility-meta">Loading projects…</span>
+          <span class="cp-narration-utility-state" id="narration-utility-state">Checking A6…</span>
+        </summary>
+        <div class="cp-narration-utility-body">
+          <div class="cp-narration-toolbar cp-narration-toolbar-project" role="group" aria-label="Video project and voice">
+            <div class="cp-field">
+              <label class="cp-label" for="narration-project">Video project</label>
+              <select id="narration-project" aria-describedby="narration-project-help">
+                <option value="">Loading projects…</option>
+              </select>
+            </div>
+            <button class="cp-mini cp-narration-toolbar-action" id="narration-refresh" type="button" aria-describedby="narration-project-help">Refresh</button>
+            <div class="cp-field">
+              <label class="cp-label" for="narration-voice">Voice</label>
+              <select id="narration-voice" aria-describedby="narration-voice-help">
+                <option value="clone_2698781" data-name="Aaron Ralby" selected>Aaron Ralby — clone_2698781</option>
+              </select>
+            </div>
+          </div>
+          <div class="cp-narration-toolbar cp-narration-toolbar-translate" role="group" aria-label="Sinhala translation controls">
+            <div class="cp-field">
+              <label class="cp-label" for="narration-translate-model">Translation model</label>
+              <select id="narration-translate-model" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                <option value="">Checking A6 models…</option>
+              </select>
+            </div>
+            <div class="cp-field">
+              <label class="cp-label" for="narration-translate-language">Language</label>
+              <select id="narration-translate-language" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                <option value="si" selected>Sinhala</option>
+              </select>
+            </div>
+            <div class="cp-narration-translation-actions">
+              <button class="cp-save" id="narration-translate" type="button" disabled>Translate</button>
+              <button class="cp-mini" id="narration-translate-refresh" type="button" disabled>Refresh models</button>
+            </div>
+          </div>
+          <p class="cp-help cp-narration-toolbar-help">
+            <span id="narration-project-help">Projects are safe folders under videos/; only the selected project's voice/ directory is written.</span>
+            <span id="narration-voice-help">Default voice: Aaron Ralby (clone_2698781).</span>
+          </p>
+          <p class="cp-narration-translation-status" id="narration-translate-status" role="status" aria-live="polite">Checking A6 translation…</p>
+          <p class="cp-help" id="narration-translate-help">Sinhala only. The translation is view-only, stays in this browser session, and is never saved or sent to narration.</p>
+        </div>
+      </details>
+      <div class="cp-narration-compare" aria-labelledby="narration-compare-title">
+        <div class="cp-narration-compare-head">
+          <div>
+            <h3 class="cp-narration-compare-title" id="narration-compare-title">English / Sinhala</h3>
+            <p class="cp-narration-compare-sub">Source and line-aligned translation</p>
+          </div>
+          <p class="cp-narration-compare-status" id="narration-compare-status" role="status" aria-live="polite">Loading saved source…</p>
+        </div>
+        <div class="cp-narration-audio-bar" id="narration-audio-bar" hidden>
+          <audio class="cp-narration-audio" id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden></audio>
+          <p class="cp-narration-audio-label" id="narration-audio-label" role="status" aria-live="polite">Choose a line to play.</p>
+        </div>
+        <div class="cp-narration-source-pair">
+          <div class="cp-narration-source">
+            <div class="cp-narration-lines-head">
+              <h4 class="cp-narration-subtitle">English source</h4>
+              <p class="cp-narration-source-status" id="narration-source-status" role="status" aria-live="polite">Loading saved source…</p>
+              <button class="cp-mini" id="narration-save" type="button">Save source</button>
+            </div>
+            <label class="cp-sr-only" for="narration-source">English narration source</label>
+            <textarea id="narration-source" rows="8" maxlength="200000" spellcheck="true" autocomplete="off" placeholder="Paste or write the English narration script. Blank lines separate paragraphs." aria-describedby="narration-source-help narration-source-meta narration-source-status"></textarea>
+            <div class="cp-narration-source-foot">
+              <p class="cp-narration-source-meta" id="narration-source-meta">Checking saved source…</p>
+              <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
+            </div>
+            <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
+          </div>
+          <div class="cp-narration-translation" id="narration-translation">
+            <div class="cp-narration-lines-head">
+              <h4 class="cp-narration-subtitle">Sinhala translation</h4>
+              <p class="cp-narration-source-status" id="narration-translation-state" role="status" aria-live="polite">Not translated yet.</p>
+            </div>
+            <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false" data-empty="true">
+              <p class="cp-narration-translation-empty" id="narration-translation-empty">No translation yet. Use Translate in the toolbar to preview Sinhala here. View only; session only; not saved.</p>
+              <ol class="cp-narration-translation-lines" id="narration-translation-lines" aria-label="Sinhala translation lines" hidden></ol>
+              <pre class="cp-narration-translation-text" id="narration-translation-text" lang="si" tabindex="0" aria-label="Translated Sinhala text" hidden></pre>
+            </div>
+          </div>
+        </div>
+        <details class="cp-narration-segments" id="narration-segments-details">
+          <summary>Preview saved lines <span class="cp-help" id="narration-segments-summary">Checking lines…</span></summary>
+          <ol class="cp-narration-lines" id="narration-lines" aria-label="Saved narration lines"></ol>
+        </details>
+      </div>
+      <section class="cp-narration-review" id="narration-review" aria-labelledby="narration-review-title" hidden>
+        <div class="cp-narration-review-head">
+          <h3 class="cp-narration-subtitle" id="narration-review-title">Listen and compare</h3>
+          <p class="cp-narration-review-summary" id="narration-review-summary" role="status" aria-live="polite">No takes yet.</p>
+          <button class="cp-mini" id="narration-takes-refresh" type="button">Refresh takes</button>
+        </div>
+        <ol class="cp-narration-takes" id="narration-takes" aria-label="Narration takes"></ol>
+      </section>
+      <p class="cp-warn cp-narration-warning" id="narration-warning" role="status" aria-live="polite" hidden></p>
+      <details class="cp-narration-record" id="narration-recording">
+        <summary class="cp-narration-record-summary">
+          <span class="cp-narration-record-label">Recording</span>
+          <span class="cp-help" id="narration-count" role="status" aria-live="polite">Checking saved source…</span>
+        </summary>
+        <div class="cp-narration-record-body">
+          <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
+          <p class="cp-narration-paid" id="narration-paid" role="status" aria-live="polite">Choose a project and save an English source.</p>
+          <label class="cp-check cp-narration-confirm" for="narration-confirm">
+            <input id="narration-confirm" type="checkbox">
+            <span>I approve up to <strong id="narration-paid-count">0</strong> paid AI33 line <span id="narration-paid-noun">requests</span> with <strong id="narration-paid-voice">Aaron Ralby (clone_2698781)</strong>.</span>
+          </label>
+          <div class="cp-narration-actions">
+            <button class="cp-save" id="narration-submit" type="button" disabled>Generate narration</button>
+            <button class="cp-mini" id="narration-stop" type="button" hidden>Stop after current line</button>
+            <button class="cp-mini" id="narration-retry" type="button" hidden>Retry unfinished</button>
+          </div>
+          <p class="cp-help cp-narration-recording-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
+          <div class="cp-narration-job" id="narration-job" hidden>
+            <p class="cp-status" id="narration-status" role="status" aria-live="polite"></p>
+            <progress class="cp-narration-progress" id="narration-progress" max="1" value="0" aria-label="Narration job progress" hidden></progress>
+            <pre class="cp-pre cp-narration-log" id="narration-log" aria-label="Narration job log" hidden></pre>
+          </div>
+        </div>
+      </details>
+        </div>
+      </details>
+      <details class="cp-workspace-card" id="studio-panel">
+        <summary class="cp-workspace-summary">
+          <span class="cp-workspace-chevron" aria-hidden="true"></span>
+          <span class="cp-workspace-name">Document Studio</span>
+          <span class="cp-studio-badge cp-workspace-meta" id="studio-service" role="status" aria-live="polite" data-state="idle">Local only</span>
+        </summary>
+        <div class="cp-studio">
+          <div class="cp-studio-head">
+            <h2 class="cp-studio-title">Document Studio</h2>
+          </div>
+      <div class="cp-studio-body">
+        <p class="cp-panel-sub">Plan the channel research, spoken script, and metadata as separate handoffs. Save versioned documents under the selected video project, then copy a handoff into your agent chat. This section never calls YouTube MCP, Browser Neo, TinyFish, Keyword Planner, AI33, A6, or any paid service.</p>
+        <div class="cp-studio-setup">
+          <div class="cp-field cp-studio-project">
+            <label class="cp-label" for="studio-project">Video project</label>
+            <div class="cp-studio-project-row">
+              <select id="studio-project">
+                <option value="">Loading projects…</option>
+              </select>
+              <button class="cp-mini" id="studio-refresh-projects" type="button">Refresh projects</button>
+            </div>
+            <p class="cp-help">Only safe project folders under videos/ are listed. Project versions are appended under studio/; the pinned channel profile lives in the workspace channel store and is reused across video projects. Approved script export writes the narration source and its derived lines. No secrets are stored.</p>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-channel">Channel profile</label>
+            <textarea id="studio-channel" rows="3" maxlength="8000" placeholder="Who the channel is for, its promise, recurring formats, audience, and what makes it distinct."></textarea>
+            <div class="cp-studio-profile-row">
+              <button class="cp-mini" id="studio-pin-profile" type="button">Pin channel profile</button>
+              <button class="cp-mini" id="studio-load-profile" type="button">Load pinned profile</button>
+              <p class="cp-help" id="studio-profile-status" role="status" aria-live="polite">No pinned channel profile yet; it is reused across video projects.</p>
+            </div>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-brief">Video brief</label>
+            <textarea id="studio-brief" rows="3" maxlength="8000" placeholder="The specific video: topic, angle, audience, promise, and any must-have facts. If blank, the Composer brief is used."></textarea>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-runtime">Runtime or word count target</label>
+            <input id="studio-runtime" type="text" maxlength="200" placeholder="e.g. 9 minutes or 1,350 words. Blank uses the Composer's Video length.">
+            <p class="cp-help">Saved with the video brief. The script handoff asks the agent to estimate runtime at 150 words per minute and flag a mismatch over 10 percent.</p>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-channel-research">Saved competitor research</label>
+            <div class="cp-studio-project-row">
+              <select id="studio-channel-research">
+                <option value="">No pinned competitor research</option>
+              </select>
+              <button class="cp-mini" id="studio-pin-research" type="button" disabled>Pin research</button>
+            </div>
+            <p class="cp-help" id="studio-research-status" role="status" aria-live="polite">No saved competitor research pinned. Generate channel research, save the returned result, then pin a version for script and metadata handoffs.</p>
+          </div>
+          <div class="cp-field">
+            <label class="cp-label" for="studio-competitors">Competitor URLs</label>
+            <textarea id="studio-competitors" rows="4" placeholder="One channel or video URL per line. Use a recent and popular mix of 2–3 videos per competitor."></textarea>
+            <p class="cp-help">The handoff tells the agent to use YouTube MCP first and to disclose unavailable transcripts or timestamps.</p>
+          </div>
+          <div class="cp-field">
+            <label class="cp-label" for="studio-thumbnails">Attached thumbnail references</label>
+            <textarea id="studio-thumbnails" rows="4" placeholder="One URL or local path per line. Only sent when you confirm below."></textarea>
+            <p class="cp-help">Attach thumbnail files with the Composer’s Attach control, or paste their paths or URLs here. The handoff will not include these references unless you confirm the authorization below. Image generation stays optional and paid-gated.</p>
+            <label class="cp-check" for="studio-thumbnail-authorized"><input id="studio-thumbnail-authorized" type="checkbox"> I confirm I may use these competitor thumbnails as reference only, never copying the artwork.</label>
+            <label class="cp-check" for="studio-image-authorized"><input id="studio-image-authorized" type="checkbox"> I authorize at most one reference image for the optional paid A6 gate (handoff only).</label>
+            <label class="cp-sr-only" for="studio-image-reference">Single image reference</label>
+            <input id="studio-image-reference" type="text" list="studio-image-reference-options" placeholder="Choose a confirmed thumbnail reference or paste one saved path or URL (handoff only)" disabled>
+            <datalist id="studio-image-reference-options"></datalist>
+            <p class="cp-help">Only this exact reference is carried when the A6 gate is authorized; no still is generated.</p>
+          </div>
+        </div>
+        <div class="cp-studio-actions" aria-label="Generate a studio handoff">
+          <button class="cp-save" id="studio-generate-channel" type="button">Generate channel handoff</button>
+          <button class="cp-save" id="studio-generate-script" type="button">Generate script handoff</button>
+          <button class="cp-save" id="studio-generate-metadata" type="button">Generate metadata handoff</button>
+        </div>
+        <section class="cp-studio-handoff-wrap" aria-labelledby="studio-handoff-title">
+          <div class="cp-studio-handoff-head">
+            <h3 class="cp-studio-subtitle" id="studio-handoff-title">No handoff generated yet.</h3>
+            <div class="cp-studio-handoff-actions">
+              <button class="cp-mini" id="studio-copy" type="button" disabled>Copy handoff</button>
+              <button class="cp-mini" id="studio-save" type="button" disabled>Save result version</button>
+            </div>
+          </div>
+          <pre class="cp-pre cp-studio-handoff" id="studio-handoff" tabindex="0" aria-label="Generated studio handoff"></pre>
+          <label class="cp-label" for="studio-result">Returned agent output</label>
+          <textarea class="cp-studio-result" id="studio-result" rows="7" maxlength="200000" placeholder="Paste the agent's returned result here. Save result version stores this returned output, not the handoff prompt."></textarea>
+          <p class="cp-help" id="studio-result-status" role="status" aria-live="polite">Run the handoff and paste the returned output here.</p>
+          <p class="cp-help" id="studio-status" role="status" aria-live="polite">Generate a handoff to copy into the agent chat, then save the returned output as a versioned document.</p>
+        </section>
+        <section class="cp-studio-records-wrap" aria-labelledby="studio-records-title">
+          <div class="cp-studio-records-head">
+            <h3 class="cp-studio-subtitle" id="studio-records-title">Saved versions</h3>
+            <p class="cp-help" id="studio-records-status" role="status" aria-live="polite">Choose a project to see saved versions.</p>
+            <button class="cp-mini" id="studio-refresh-records" type="button">Refresh records</button>
+          </div>
+          <ol class="cp-studio-records" id="studio-records" aria-label="Saved studio document versions"></ol>
+        </section>
+        <section class="cp-studio-evidence" aria-labelledby="studio-evidence-title">
+          <h3 class="cp-studio-subtitle" id="studio-evidence-title">Evidence appendix</h3>
+          <p class="cp-help">Paste the Evidence appendix here, separately from the spoken script. This record keeps claim citations, provenance, source URLs, access dates, tool availability, and gaps; it is never imported or exported as narration.</p>
+          <label class="cp-sr-only" for="studio-evidence">Evidence appendix</label>
+          <textarea class="cp-studio-evidence-text" id="studio-evidence" rows="7" maxlength="200000" placeholder="Claim | source URL | access date | verification status | notes"></textarea>
+          <div class="cp-studio-import-row">
+            <button class="cp-mini" id="studio-save-evidence" type="button" disabled>Save Evidence appendix</button>
+            <p class="cp-help" id="studio-evidence-status" role="status" aria-live="polite">Paste the Evidence appendix separately from the narration.</p>
+          </div>
+        </section>
+        <section class="cp-studio-import" aria-labelledby="studio-import-title">
+          <h3 class="cp-studio-subtitle" id="studio-import-title">Import and approve a script</h3>
+          <p class="cp-help">Paste plain narration or a JSON array of complete sentences with only id and text. Export writes the approved sentences into the narration source consumed by Local narration and its derived sentence file; it does not start narration and makes no paid calls.</p>
+          <label class="cp-sr-only" for="studio-import">Script to import</label>
+          <textarea id="studio-import" rows="7" placeholder="Paste the spoken script, or a JSON array of complete id and text sentence objects."></textarea>
+          <div class="cp-studio-import-row">
+            <button class="cp-mini" id="studio-parse" type="button">Parse script</button>
+            <p class="cp-help" id="studio-import-status" role="status" aria-live="polite">Nothing parsed yet.</p>
+          </div>
+          <ol class="cp-studio-import-preview" id="studio-import-preview" aria-label="Parsed complete sentences" hidden></ol>
+          <label class="cp-check" for="studio-approve"><input id="studio-approve" type="checkbox" disabled> I approve this script as the spoken narration.</label>
+          <div class="cp-studio-export-row">
+            <button class="cp-save" id="studio-export" type="button" disabled>Export approved script to narration source</button>
+            <span class="cp-help">Exports only complete id and text sentence objects into voice/source.json and its derived voice/composer-lines.json. Sources and metadata are never exported.</span>
+          </div>
+        </section>
+      </div>
+        </div>
+      </details>
+    </div>
   </div>
   <noscript><p class="cp-noscript">This composer builds the prompt in your browser. Turn on JavaScript to use it.</p></noscript>
 </main>
@@ -285,6 +565,7 @@ def render(styles):
   </div>
 </dialog>
 <script type="module" src="../assets/compose.js"></script>
+<script type="module" src="../assets/studio.js"></script>
 </body>
 </html>
 '''

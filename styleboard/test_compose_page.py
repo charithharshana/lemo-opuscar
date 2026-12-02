@@ -1,13 +1,29 @@
+import hashlib
 import json
 import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 import compose
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def css_block(css, selector):
+    start = css.index(selector)
+    opening = css.index('{', start)
+    depth = 0
+    for index in range(opening, len(css)):
+        if css[index] == '{':
+            depth += 1
+        elif css[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return css[opening:index + 1]
+    raise AssertionError('unclosed CSS block: %s' % selector)
 
 
 class ComposePageTest(unittest.TestCase):
@@ -16,6 +32,11 @@ class ComposePageTest(unittest.TestCase):
         with open(os.path.join(HERE, 'catalog.json'), encoding='utf-8') as handle:
             cls.styles = json.load(handle)
         cls.html = compose.render(cls.styles)
+
+    def stylesheet_href(self, name, page=None):
+        match = re.search(r'<link rel="stylesheet" href="([^"]*%s[^"]*)">' % re.escape(name), page or self.html)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
 
     def test_lists_every_published_style(self):
         slugs = re.findall(r'<option value="([a-z0-9-]+)" data-name=', self.html)
@@ -179,7 +200,6 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('<textarea id="topic" name="topic"', self.html)
         self.assertIn('<textarea id="instructions" name="instructions"', self.html)
         self.assertNotIn('<video', self.html)
-        self.assertNotIn('<audio', self.html)
         self.assertNotIn('<iframe', self.html)
         for src in re.findall(r'<script[^>]+src="([^"]+)"', self.html):
             self.assertTrue(src.startswith('../assets/'), src)
@@ -189,12 +209,325 @@ class ComposePageTest(unittest.TestCase):
                      'This page writes text', 'Prompt only'):
             self.assertNotIn(line, self.html)
 
-    def test_page_states_its_scope_quietly(self):
-        self.assertIn('Built locally.', self.html)
-        self.assertIn('Prompt text only.', self.html)
-        self.assertIn('never calls a paid image or voice API', self.html)
-        self.assertIn('live voices and uploads need the local launcher', self.html)
+    def test_provider_footer_is_removed(self):
+        self.assertNotIn('cp-scope-details', self.html)
+        self.assertNotIn('About provider use and data', self.html)
+        self.assertNotIn('Built locally, prompt text only', self.html)
+        self.assertNotIn('provider use and data', self.html.lower())
+        self.assertNotIn('<footer', self.html)
         self.assertEqual(self.html.count('<h1'), 1)
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        self.assertNotIn('.cp-scope-details', css)
+
+    def test_header_keeps_original_brand_new_brief_and_workbench(self):
+        start = self.html.index('<header class="cp-top">')
+        header = self.html[start:self.html.index('</header>', start)]
+        self.assertIn('class="cp-brand"', header)
+        self.assertIn('>OPUSCAR</span>', header)
+        self.assertIn('>Composer</span>', header)
+        self.assertIn('id="new-brief"', header)
+        self.assertIn('>New brief</button>', header)
+        self.assertIn('The Workbench', header)
+        self.assertNotIn('role="tab"', header)
+        self.assertNotIn('cp-tab', header)
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        top = css_block(css, '.cp-top-inner {')
+        self.assertIn('display: flex;', top)
+        self.assertIn('justify-content: space-between;', top)
+        self.assertIn('max-width: 1120px;', top)
+        self.assertIn('border-radius: 999px;', css_block(css, '.cp-new {'))
+
+    def test_original_centered_hero_and_lower_composer_are_preserved(self):
+        stage = self.html.index('<div class="cp-stage" id="stage">')
+        compose_zone = self.html.index('<div class="cp-compose-zone">')
+        empty = self.html.index('<section class="cp-empty"', stage)
+        self.assertLess(stage, empty)
+        self.assertLess(empty, compose_zone)
+        hero = self.html[empty:compose_zone]
+        self.assertIn('What film should we make?', hero)
+        self.assertIn('How tides work', hero)
+        self.assertIn('A family coffee farm', hero)
+        self.assertIn('<div class="cp-composer">', self.html[compose_zone:])
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        empty_block = css_block(css, '.cp-empty {')
+        self.assertIn('max-width: min(100%, 720px);', empty_block)
+        self.assertIn('margin: auto;', empty_block)
+        self.assertIn('text-align: center;', empty_block)
+        self.assertIn('width: min(100%, var(--cp-chat));', css_block(css, '.cp-form {'))
+
+    def test_local_narration_panel_has_explicit_paid_confirmation(self):
+        for needle in (
+            'id="narration-panel"',
+            'id="narration-project"',
+            'id="narration-voice"',
+            'class="cp-narration-utility"',
+            'class="cp-narration-utility-body"',
+            'class="cp-narration-record"',
+            '>Recording<',
+            'id="narration-source"',
+            'id="narration-save"',
+            'id="narration-source-status"',
+            'id="narration-source-meta"',
+            'id="narration-source-warning"',
+            'id="narration-segments-details"',
+            'id="narration-lines"',
+            'id="narration-refresh"',
+            'id="narration-count"',
+            'id="narration-no-asr"',
+            'id="narration-warning"',
+            'id="narration-paid"',
+            'id="narration-paid-count"',
+            'id="narration-paid-noun"',
+            'id="narration-paid-voice"',
+            'id="narration-confirm"',
+            'id="narration-submit"',
+            'id="narration-stop"',
+            'id="narration-retry"',
+            'id="narration-status"',
+            'id="narration-progress"',
+            'id="narration-log"',
+            'id="narration-review"',
+            'id="narration-audio"',
+            'id="narration-takes"',
+            'id="narration-takes-refresh"',
+            'id="narration-translate-model"',
+            'id="narration-translate-language"',
+            'id="narration-translate"',
+            'id="narration-translate-refresh"',
+            'id="narration-translate-status"',
+            'id="narration-translation"',
+            'id="narration-translation-state"',
+            'id="narration-translation-output"',
+            'id="narration-translation-text"',
+        ):
+            self.assertIn(needle, self.html)
+        self.assertIn('I approve', self.html)
+        self.assertIn('paid AI33 line <span id="narration-paid-noun">requests</span> with', self.html)
+        self.assertIn('Stop finishes the current line', self.html)
+        self.assertIn('view-only, stays in this browser session', self.html)
+        self.assertIn('never saved or sent to narration', self.html)
+        self.assertIn('Skip the local Whisper transcript and word timing', self.html)
+        self.assertIn('--no-asr', self.html)
+        self.assertIn('id="narration-confirm" type="checkbox"', self.html)
+        self.assertIn('<audio class="cp-narration-audio" id="narration-audio" controls preload="metadata"', self.html)
+        self.assertIn('id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden', self.html)
+        self.assertIn('placeholder="Paste or write the English narration script.', self.html)
+        self.assertIn('Sinhala only.', self.html)
+        self.assertIn('view-only, stays in this browser session', self.html)
+        self.assertNotIn('<video', self.html)
+
+    def test_sinhala_translation_is_a_side_by_side_view_only_control(self):
+        self.assertIn('class="cp-narration-source-pair"', self.html)
+        self.assertIn('class="cp-narration-translation" id="narration-translation"', self.html)
+        select = re.search(
+            r'<select id="narration-translate-language".*?</select>', self.html, re.S
+        ).group(0)
+        self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ['si'])
+        self.assertIn('>Sinhala</option>', select)
+        self.assertIn('id="narration-translate-model"', self.html)
+        self.assertIn('id="narration-translate" type="button" disabled>Translate</button>', self.html)
+        self.assertIn('id="narration-translate-refresh"', self.html)
+        self.assertIn('never saved or sent to narration', self.html)
+        self.assertIn('role="region" aria-label="Sinhala translation"', self.html)
+        self.assertIn('id="narration-translation-text" lang="si"', self.html)
+        self.assertIn('Loading saved source', self.html)
+        self.assertNotIn('No source saved.', self.html)
+
+    def test_translation_line_blocks_are_inspectable(self):
+        self.assertIn('class="cp-narration-translation-lines"', self.html)
+        self.assertIn('id="narration-translation-lines"', self.html)
+        self.assertIn('aria-label="Sinhala translation lines"', self.html)
+        self.assertLess(
+            self.html.index('id="narration-translation-lines"'),
+            self.html.index('id="narration-translation-text"'),
+        )
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        self.assertIn('.cp-take-grid {', css)
+        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr));', css)
+        self.assertIn('.cp-take-heard {', css)
+        self.assertIn('grid-column: 1 / -1;', css)
+        self.assertIn('.cp-take-sinhala', css)
+        self.assertIn('.cp-narration-translation-line', css)
+        self.assertIn('counter(cp-line, decimal-leading-zero)', css)
+
+    def test_translation_controls_live_in_a_compact_utility_panel(self):
+        start = self.html.index('<details class="cp-narration-utility"')
+        end = self.html.index('</details>', start)
+        utility = self.html[start:end]
+        for needle in (
+            'id="narration-project"',
+            'id="narration-refresh"',
+            'id="narration-voice"',
+            'id="narration-translate-model"',
+            'id="narration-translate-language"',
+            'id="narration-translate"',
+            'id="narration-translate-refresh"',
+            'id="narration-translate-status"',
+        ):
+            self.assertIn(needle, utility)
+        self.assertIn('Project and translation', utility)
+        self.assertLess(self.html.index('id="narration-audio-bar"'), self.html.index('class="cp-narration-source-pair"'))
+        self.assertLess(self.html.index('class="cp-narration-source-pair"'), self.html.index('id="narration-review"'))
+        self.assertLess(self.html.index('id="narration-review"'), self.html.index('class="cp-narration-record"'))
+
+    def test_workspace_modes_are_one_horizontal_row_of_details(self):
+        self.assertNotIn('role="tablist"', self.html)
+        self.assertNotIn('role="tabpanel"', self.html)
+        self.assertNotIn('role="tab"', self.html)
+        for old_id in ('workspace-tablist', 'tab-brief', 'tab-narration', 'tab-studio'):
+            self.assertNotIn('id="%s"' % old_id, self.html)
+
+        start = self.html.index('<div class="cp-workspaces"')
+        row = self.html[start:self.html.index('<noscript>', start)]
+        self.assertLess(self.html.index('</form>'), start)
+        self.assertEqual(row.count('<details class="cp-workspace-card"'), 2)
+        self.assertIn('id="narration-panel"', row)
+        self.assertIn('id="studio-panel"', row)
+        self.assertIn('>Local narration</span>', row)
+        self.assertIn('>Document Studio</span>', row)
+        self.assertIn('id="narration-service"', row)
+        self.assertIn('id="studio-service"', row)
+        self.assertLess(row.index('id="narration-panel"'), row.index('id="studio-panel"'))
+        self.assertIn('<details class="cp-workspace-card" id="narration-panel">', row)
+        self.assertIn('<details class="cp-workspace-card" id="studio-panel">', row)
+        studio_start = row.index('<details class="cp-workspace-card" id="studio-panel">')
+        self.assertIn('id="narration-lines"', row[:studio_start])
+        self.assertIn('id="studio-export"', row[studio_start:])
+
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        workspaces = css_block(css, '.cp-workspaces {')
+        self.assertIn('display: grid;', workspaces)
+        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr));', workspaces)
+        self.assertIn('width: min(100%, var(--cp-chat));', workspaces)
+        self.assertIn('position: fixed;', css_block(css, '.cp-workspace-card[open] {'))
+        mobile = css_block(css, '@media (max-width: 639px) {')
+        self.assertIn('.cp-workspaces { grid-template-columns: minmax(0, 1fr); gap: 8px; }', mobile)
+
+        with open(os.path.join(HERE, 'assets', 'compose.js'), encoding='utf-8') as handle:
+            script = handle.read()
+        self.assertNotIn('workspace-tablist', script)
+        self.assertNotIn('lemo-opuscar.composer.workspace.v1', script)
+        self.assertNotIn('activateWorkspace', script)
+        self.assertIn("querySelectorAll('.cp-workspace-card')", script)
+        self.assertIn("card.addEventListener('toggle'", script)
+
+    def test_document_studio_keeps_its_workspace_dom_inside_its_details(self):
+        start = self.html.index('id="studio-panel"')
+        panel = self.html[start:self.html.index('</main>', start)]
+        for needle in (
+            'id="studio-panel"',
+            'id="studio-project"',
+            'id="studio-refresh-projects"',
+            'id="studio-channel"',
+            'id="studio-profile-status"',
+            'id="studio-pin-profile"',
+            'id="studio-load-profile"',
+            'id="studio-brief"',
+            'id="studio-runtime"',
+            'id="studio-channel-research"',
+            'id="studio-pin-research"',
+            'id="studio-research-status"',
+            'id="studio-competitors"',
+            'id="studio-thumbnails"',
+            'id="studio-thumbnail-authorized"',
+            'id="studio-image-authorized"',
+            'id="studio-image-reference"',
+            'id="studio-image-reference-options"',
+            'id="studio-generate-channel"',
+            'id="studio-generate-script"',
+            'id="studio-generate-metadata"',
+            'id="studio-handoff"',
+            'id="studio-copy"',
+            'id="studio-save"',
+            'id="studio-result"',
+            'id="studio-result-status"',
+            'id="studio-records"',
+            'id="studio-refresh-records"',
+            'id="studio-evidence"',
+            'id="studio-save-evidence"',
+            'id="studio-evidence-status"',
+            'id="studio-import"',
+            'id="studio-import-preview"',
+            'id="studio-parse"',
+            'id="studio-approve"',
+            'id="studio-export"',
+            'id="studio-status"',
+        ):
+            self.assertIn(needle, panel)
+        self.assertIn('Document Studio', panel)
+        self.assertIn('Copy handoff', panel)
+        self.assertIn('Save result version', panel)
+        self.assertIn('Returned agent output', panel)
+        self.assertIn('Evidence appendix', panel)
+        self.assertIn('Refresh records', panel)
+        self.assertIn('Parse script', panel)
+        self.assertIn('Pin channel profile', panel)
+        self.assertIn('Load pinned profile', panel)
+        self.assertIn('I approve this script as the spoken narration', panel)
+        self.assertIn('Export approved script to narration source', panel)
+        self.assertRegex(self.html, r'href="\.\./assets/studio\.css\?v=[0-9a-f]{12,}"')
+        self.assertIn('../assets/studio.js', self.html)
+        self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', 'studio.css')))
+        self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', 'studio.js')))
+
+    def test_studio_fields_publish_the_backend_maxlength_limits(self):
+        for element_id, limit in (
+            ('studio-channel', 8000),
+            ('studio-brief', 8000),
+            ('studio-runtime', 200),
+            ('studio-result', 200000),
+            ('studio-evidence', 200000),
+        ):
+            tag = re.search(r'<(?:textarea|input)\b[^>]*\bid="%s"[^>]*>' % element_id, self.html)
+            self.assertIsNotNone(tag, element_id)
+            self.assertIn('maxlength="%d"' % limit, tag.group(0), element_id)
+        narration = re.search(r'<textarea id="narration-source"[^>]*>', self.html).group(0)
+        self.assertIn('maxlength="200000"', narration)
+
+    def test_studio_status_helpers_and_badge_publish_data_state(self):
+        with open(os.path.join(HERE, 'assets', 'studio.js'), encoding='utf-8') as handle:
+            script = handle.read()
+        self.assertRegex(script, r"const setBadge = \(text, kind = 'idle'\) =>")
+        for node in ('status', 'importStatus', 'recordsStatus', 'resultStatus',
+                     'evidenceStatus', 'researchStatus', 'profileStatus', 'badge'):
+            self.assertIn('%s.dataset.state = kind;' % node, script)
+        with open(os.path.join(HERE, 'assets', 'studio.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        for selector in (
+            '.cp-studio .cp-help[data-state="ok"]',
+            '.cp-studio .cp-help[data-state="error"]',
+            '.cp-studio .cp-help[data-state="working"]',
+            '.cp-studio-badge[data-state="ok"]',
+            '.cp-studio-badge[data-state="error"]',
+            '.cp-studio-badge[data-state="working"]',
+            '#studio-panel .cp-mini:disabled',
+            '#studio-panel .cp-save:disabled',
+        ):
+            self.assertIn(selector, css)
+        self.assertEqual(css.count('#studio-result,\n  #studio-evidence { font-size: 1rem; }'), 2)
+
+    def test_comparison_is_the_primary_surface_and_controls_are_secondary(self):
+        compare = self.html[self.html.index('class="cp-narration-compare"'):self.html.index('class="cp-narration-record"')]
+        self.assertIn('id="narration-source"', compare)
+        self.assertIn('id="narration-translation-lines"', compare)
+        self.assertIn('id="narration-audio-bar"', compare)
+        self.assertIn('id="narration-review"', compare)
+        self.assertLess(compare.index('id="narration-audio-bar"'), compare.index('class="cp-narration-source-pair"'))
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        self.assertIn('.cp-narration-compare {', css)
+        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr));', css)
+        self.assertIn('.cp-narration-source-pair {', css)
+        self.assertIn('grid-template-columns: minmax(0, 1fr);', css)
+        self.assertIn('width: min(100% - 32px, 1440px);', css)
+        self.assertIn('.cp-narration-utility {', css)
+        self.assertIn('.cp-narration-record {', css)
+        self.assertIn('.cp-workspaces {', css)
 
     def test_no_paid_provider_hosts_or_generation_endpoints(self):
         for needle in ('api.a6api', 'media.a6api', 'api.ai33', 'images/generations', 'text-to-speech'):
@@ -230,12 +563,55 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('.cp-panel-head {', block)
         self.assertIn('background: var(--cp-bg);', block)
 
+    def test_stylesheets_are_fingerprinted_from_their_bytes(self):
+        for name in ('compose.css', 'studio.css'):
+            href = self.stylesheet_href(name)
+            path, separator, query = href.partition('?')
+            self.assertEqual(path, '../assets/' + name)
+            self.assertEqual(separator, '?')
+            match = re.fullmatch(r'v=([0-9a-f]+)', query)
+            self.assertIsNotNone(match, href)
+            fingerprint = match.group(1)
+            self.assertGreaterEqual(len(fingerprint), 12)
+            with open(os.path.join(HERE, 'assets', name), 'rb') as handle:
+                digest = hashlib.sha256(handle.read()).hexdigest()
+            self.assertTrue(digest.startswith(fingerprint))
+            self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', name)))
+
+    def test_stylesheet_fingerprints_are_deterministic_and_change_only_with_css_bytes(self):
+        def stylesheets(page):
+            return {name: self.stylesheet_href(name, page) for name in ('compose.css', 'studio.css')}
+
+        with tempfile.TemporaryDirectory() as temp:
+            assets = os.path.join(temp, 'assets')
+            os.makedirs(assets)
+            for name in ('compose.css', 'studio.css'):
+                with open(os.path.join(assets, name), 'wb') as handle:
+                    handle.write(('/* %s */\n' % name).encode('ascii'))
+            with mock.patch.object(compose, 'ASSETS', assets):
+                first = stylesheets(compose.render(self.styles))
+                second = stylesheets(compose.render(self.styles))
+                self.assertEqual(first, second)
+                with open(os.path.join(assets, 'compose.css'), 'ab') as handle:
+                    handle.write(b'/* changed */\n')
+                changed = stylesheets(compose.render(self.styles))
+        self.assertEqual(changed['studio.css'], first['studio.css'])
+        self.assertNotEqual(changed['compose.css'], first['compose.css'])
+
+    def test_javascript_entries_stay_unversioned_for_module_identity(self):
+        sources = re.findall(r'<script type="module" src="([^"]+)"></script>', self.html)
+        self.assertEqual(sources, ['../assets/compose.js', '../assets/studio.js'])
+        with open(os.path.join(HERE, 'assets', 'studio.js'), encoding='utf-8') as handle:
+            self.assertIn("from './compose.js'", handle.read())
+
     def test_build_writes_only_the_composer(self):
         with tempfile.TemporaryDirectory() as out:
             path, size = compose.build_compose(out, self.styles)
             self.assertTrue(os.path.isfile(path))
             self.assertGreater(size, 0)
             self.assertEqual(path, os.path.join(out, 'compose', 'index.html'))
+            with open(path, encoding='utf-8') as handle:
+                self.assertEqual(handle.read(), self.html)
 
 
 if __name__ == '__main__':

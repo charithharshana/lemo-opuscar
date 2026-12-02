@@ -29,13 +29,30 @@ import {
   imageModelLine,
   isEnglish,
   loadSavedSettings,
+  formatNarrationClock,
+  narrationErrorMessage,
+  narrationEstimateSeconds,
+  narrationFailed,
+  narrationImportedText,
+  narrationLineId,
+  narrationPaidText,
+  narrationRequest,
+  narrationScriptAlignment,
+  narrationScriptTokens,
+  narrationSentenceCount,
+  narrationUnfinished,
+  narrationVoiceLabel,
+  narrationWordAt,
+  narrationWordCount,
   newBriefPlan,
+  normalizeTranslationSegments,
   normalizeImageModel,
   projectSlugFor,
   runtimeLine,
   sanitizeSettings,
   saveSavedSettings,
   savedSettingsPayload,
+  translationErrorMessage,
   sentPromptStale,
   settingsEqual,
   settingsFromValues,
@@ -591,6 +608,15 @@ test('the composer only calls the same-origin local service', () => {
   assert.equal(API.catalog, '/api/composer/catalog');
   assert.equal(API.session, '/api/composer/session');
   assert.equal(API.attachments, '/api/composer/attachments');
+  assert.equal(API.projects, '/api/composer/projects');
+  assert.equal(API.narration, '/api/composer/narration');
+  assert.equal(API.narrationStatus, '/api/composer/narration/status');
+  assert.equal(API.narrationSource, '/api/composer/narration/source');
+  assert.equal(API.narrationStop, '/api/composer/narration/stop');
+  assert.equal(API.narrationTakes, '/api/composer/narration/takes');
+  assert.equal(API.narrationAudio, '/api/composer/narration/audio');
+  assert.equal(API.narrationTranslation, '/api/composer/narration/translation');
+  assert.equal(API.narrationTranslate, '/api/composer/narration/translate');
   assert.doesNotMatch(source, /https?:\/\//);
   assert.doesNotMatch(source, /a6api|ai33\.pro|images\/generations|text-to-speech/i);
   assert.doesNotMatch(source, /A6_API|AI33_API/);
@@ -606,6 +632,198 @@ test('the composer only calls the same-origin local service', () => {
   assert.match(source, /setAttribute\('aria-disabled', 'true'\)/);
   assert.match(source, /apiFailure\(path, response\.status, data\)/);
   assert.match(source, /attachButton\.disabled = state\.service === 'offline'/);
+  assert.match(source, /X-Composer-Token'/);
+  assert.match(source, /sourceRevision/);
+  assert.match(source, /narrationSource/);
+  assert.match(source, /narrationStop/);
+  assert.match(source, /narrationTakes/);
+  assert.match(source, /narrationAudio/);
+  assert.match(source, /Stop after current line/);
+  assert.match(source, /narrationWordAt/);
+  assert.doesNotMatch(source, /Cancel job|Cancel narration/i);
+});
+
+test('narration helpers count sentences and name the exact paid voice', () => {
+  const lines = [
+    { id: 'l001', text: ' One sentence. ' },
+    { id: 'l002', text: '' },
+    { id: 'l003', text: 'Two.' }
+  ];
+  assert.equal(narrationSentenceCount(lines), 2);
+  assert.equal(narrationSentenceCount([]), 0);
+  assert.equal(narrationVoiceLabel({ id: 'clone_2698781', name: 'Aaron Ralby' }), 'Aaron Ralby (clone_2698781)');
+  assert.equal(narrationVoiceLabel({ id: 'clone_x', name: '' }), 'clone_x');
+  assert.equal(narrationVoiceLabel({}), 'the selected voice');
+  assert.equal(narrationPaidText(1, { id: 'clone_x', name: 'Voice X' }), '1 line · Voice X (clone_x)');
+  assert.equal(narrationPaidText(3, { id: 'clone_x', name: 'Voice X' }), '3 lines · Voice X (clone_x)');
+  assert.equal(narrationWordCount('One two three.'), 3);
+  assert.equal(narrationWordCount("Don't stop."), 2);
+  assert.equal(narrationEstimateSeconds(26), 10);
+  assert.equal(formatNarrationClock(0), '0:00');
+  assert.equal(formatNarrationClock(65), '1:05');
+});
+
+test('legacy saved lines become editable source text instead of a blank editor', () => {
+  const lines = Array.from({ length: 36 }, (_, index) => ({
+    id: `l${String(index + 1).padStart(3, '0')}`,
+    text: `Sentence ${index + 1} has enough words to stand alone.`
+  }));
+  const text = narrationImportedText(lines);
+  assert.equal((text.match(/Sentence /g) || []).length, 36);
+  assert.match(text, /^Sentence 1 /);
+  assert.match(text, /Sentence 36 /);
+  assert.equal(narrationImportedText(null), '');
+  assert.equal(narrationImportedText([{ text: ' A ' }, { text: '' }, { text: 'B.' }]), 'A B.');
+});
+
+test('translation errors say when A6 is unavailable without a token', () => {
+  assert.match(translationErrorMessage({ status: 0 }), /local launcher/i);
+  assert.match(translationErrorMessage({ status: 404 }), /no A6 translation endpoint/i);
+  assert.match(translationErrorMessage({ status: 503, message: 'A6_API is not set; Sinhala translation is unavailable.' }), /A6_API/);
+  assert.equal(translationErrorMessage({ status: 502, message: 'A6 rejected the API key.' }), 'A6 rejected the API key.');
+  assert.doesNotMatch(translationErrorMessage({ status: 503, message: 'A6_API is not set.' }), /Bearer|sk-/);
+});
+
+test('narration requests carry an exact paid confirmation and no token', () => {
+  const request = narrationRequest({
+    project: ' film ',
+    lines: [
+      { id: 'l001', text: ' First. ' },
+      { id: 'l002', text: 'Second.', speed: 0.9 }
+    ],
+    voice: { id: 'clone_2698781', name: 'Aaron Ralby' },
+    sourceRevision: ' rev-1 ',
+    noAsr: true
+  });
+  assert.deepEqual(request, {
+    project: 'film',
+    sourceRevision: 'rev-1',
+    voice: { id: 'clone_2698781', name: 'Aaron Ralby' },
+    noAsr: true,
+    confirm: { sentences: 2, voiceId: 'clone_2698781', voiceName: 'Aaron Ralby' }
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(request, 'token'), false);
+  assert.equal(JSON.stringify(request).includes('AI33'), false);
+  const retry = narrationRequest({
+    project: 'film',
+    lines: [{ id: 'l001', text: 'One.' }, { id: 'l002', text: 'Two.' }],
+    voice: { id: 'clone_x', name: 'Voice X' },
+    sourceRevision: 'rev-2',
+    onlyIds: ['l002'],
+    retryIds: ['l002']
+  });
+  assert.deepEqual(retry.onlyIds, ['l002']);
+  assert.deepEqual(retry.retryIds, ['l002']);
+  assert.equal(retry.confirm.sentences, 1);
+});
+
+test('narration review helpers find unfinished lines and word timings', () => {
+  const lines = [
+    { id: 'l001', text: 'One.' },
+    { id: 'l002', text: 'Two.' },
+    { id: 'l003', text: 'Three.' }
+  ];
+  const takes = [
+    { id: 'l001', audio: true, status: 'complete', asr: { match: true } },
+    { id: 'l002', audio: false, status: 'failed' },
+    { id: 'l003', audio: true, status: 'complete', asr: { error: 'ASR failed' } }
+  ];
+  assert.deepEqual(narrationUnfinished(lines, takes), ['l002', 'l003']);
+  assert.deepEqual(narrationFailed(lines, takes), ['l002']);
+  const words = [['First', 0, 0.4], ['second', 0.4, 0.9], ['third', 1.2, 1.6]];
+  assert.equal(narrationWordAt(words, 0.2), 0);
+  assert.equal(narrationWordAt(words, 0.6), 1);
+  assert.equal(narrationWordAt(words, 1.0), -1);
+  assert.equal(narrationWordAt(words, 1.3), 2);
+  assert.equal(narrationWordAt(words, 9), -1);
+});
+
+test('script words align greedily to Whisper word timings', () => {
+  const script = 'Well, hello world again.';
+  const words = [
+    ['Well,', 0, 0.2],
+    ['hello', 0.2, 0.5],
+    ['wurld', 0.5, 0.8],
+    ['again', 0.9, 1.2]
+  ];
+  assert.deepEqual(narrationScriptAlignment(script, words), [0, 1, -1, 3]);
+  assert.equal(narrationScriptTokens(script).length, 4);
+  assert.equal(narrationScriptTokens("Don't stop, now.").length, 3);
+  assert.deepEqual(narrationScriptAlignment('One two three', []), []);
+  assert.deepEqual(
+    narrationScriptAlignment('One three', [['one', 0, 0.2], ['two', 0.2, 0.4], ['three', 0.4, 0.6]]),
+    [0, -1, 1]
+  );
+  assert.deepEqual(
+    narrationScriptAlignment('One two', [['ONE', 0, 0.2], ['two!', 0.2, 0.4]]),
+    [0, 1]
+  );
+  assert.deepEqual(
+    narrationScriptAlignment('One two', [
+      ['um', 0, 0.1],
+      ['one', 0.1, 0.3],
+      ['two', 0.3, 0.5]
+    ]),
+    [-1, 0, 1]
+  );
+});
+
+test('translation segments stay tied to stable source line ids', () => {
+  const lines = [
+    { id: 'l001', text: 'One.' },
+    { id: 'l002', text: 'Two.' }
+  ];
+  assert.deepEqual(
+    normalizeTranslationSegments([
+      { id: 'l002', text: ' දෙක ' },
+      { id: 'bad/id', text: 'unsafe' },
+      { id: 'l001', text: ' එක ' },
+      { id: 'l001', text: 'duplicate' }
+    ], lines),
+    [
+      { id: 'l001', text: 'එක' },
+      { id: 'l002', text: 'දෙක' }
+    ]
+  );
+  assert.deepEqual(normalizeTranslationSegments([{ id: 'l003', text: 'x' }], lines), []);
+  assert.deepEqual(
+    normalizeTranslationSegments([{ id: 'l001', text: 'x' }], []),
+    [{ id: 'l001', text: 'x' }]
+  );
+});
+
+test('narration review compares English and Sinhala with line-targeted words', () => {
+  const source = readFileSync(new URL('./assets/compose.js', import.meta.url), 'utf8');
+  assert.match(source, /English script/);
+  assert.match(source, /Sinhala translation/);
+  assert.match(source, /Local transcript/);
+  assert.match(source, /dataset\.translationLineId/);
+  assert.match(source, /dataset\.scriptIndex/);
+  assert.match(source, /dataset\.wordIndex/);
+  assert.match(source, /cp-take-heard/);
+  assert.match(source, /narrationTranslationLines\.hidden = !hasSegments/);
+  assert.match(source, /narrationTranslationText\.textContent = hasSegments \? '' : translation\.output/);
+  const render = source.slice(
+    source.indexOf('const renderNarrationTakes'),
+    source.indexOf('const updateNarrationTakeState')
+  );
+  assert.match(render, /grid\.append\(script, sinhala\)/);
+  assert.match(render, /row\.append\(head, grid, heard\)/);
+  assert.doesNotMatch(render, /grid\.append\(script, heard\)/);
+});
+
+test('narration line ids avoid collisions and stay safe', () => {
+  assert.equal(narrationLineId([]), 'l001');
+  assert.equal(narrationLineId([{ id: 'l001' }, { id: 'l003' }]), 'l002');
+  assert.equal(narrationLineId([{ id: 'l001' }, { id: 'l002' }]), 'l003');
+});
+
+test('narration errors distinguish a running job from a transport failure', () => {
+  assert.match(narrationErrorMessage(0), /reach the local launcher/);
+  assert.match(narrationErrorMessage(403), /narration session/);
+  assert.equal(narrationErrorMessage(409), 'Another narration job is already running. Wait for it to finish.');
+  assert.equal(narrationErrorMessage(400, 'bad lines'), 'bad lines');
+  assert.match(narrationErrorMessage(503), /helper is unavailable/);
 });
 
 test('the typed brief and its instructions drive the chat turn', () => {
