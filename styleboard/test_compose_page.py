@@ -188,16 +188,27 @@ class ComposePageTest(unittest.TestCase):
                      'This page writes text', 'Prompt only'):
             self.assertNotIn(line, self.html)
 
-    def test_page_states_its_scope_quietly(self):
-        self.assertIn('Built locally.', self.html)
-        self.assertIn('Prompt text only.', self.html)
-        self.assertIn('Local narration runs only through the local launcher', self.html)
-        self.assertIn('explicit paid line and voice confirmation', self.html)
-        self.assertIn('never receives the AI33 token', self.html)
-        self.assertIn('Sinhala translation runs through the local launcher', self.html)
-        self.assertIn('view-only', self.html)
-        self.assertIn('never receives the A6 token', self.html)
+    def test_page_states_its_scope_in_a_compact_disclosure(self):
+        start = self.html.index('<details class="cp-scope-details">')
+        end = self.html.index('</details>', start)
+        scope = self.html[start:end]
+        self.assertIn('<summary>About provider use and data</summary>', scope)
+        for needle in ('prompt text only', 'AI33 narration', 'A6 Sinhala translation',
+                       'never receives them', 'line count and voice', 'may be paid',
+                       'disclosure confirmation', 'view-only and session-only',
+                       'Document Studio writes only local versioned text files'):
+            self.assertIn(needle, scope)
+        self.assertTrue(scope.startswith('<details class="cp-scope-details">'))
+        self.assertNotIn('<p class="cp-scope">', self.html)
+        brief_start = self.html.index('id="tab-brief"')
+        brief_end = self.html.index('id="tab-narration"')
+        self.assertIn('cp-scope-details', self.html[brief_start:brief_end])
+        self.assertEqual(self.html.count('cp-scope-details'), 1)
         self.assertEqual(self.html.count('<h1'), 1)
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        self.assertIn('.cp-scope-details {', css)
+        self.assertIn('.cp-scope-details > summary {', css)
 
     def test_local_narration_panel_has_explicit_paid_confirmation(self):
         for needle in (
@@ -248,8 +259,8 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('I approve', self.html)
         self.assertIn('paid AI33 line <span id="narration-paid-noun">requests</span> with', self.html)
         self.assertIn('Stop finishes the current line', self.html)
-        self.assertIn('this page never receives the AI33 token', self.html)
-        self.assertIn('the page never receives the A6 token', self.html)
+        self.assertIn('this page never receives them', self.html)
+        self.assertIn('view-only and session-only', self.html)
         self.assertIn('Skip the local Whisper transcript and word timing', self.html)
         self.assertIn('--no-asr', self.html)
         self.assertIn('id="narration-confirm" type="checkbox"', self.html)

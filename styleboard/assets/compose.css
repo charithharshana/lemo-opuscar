@@ -892,13 +892,38 @@ summary::-webkit-details-marker { display: none; }
 .cp-send:disabled:hover { background: var(--cp-ink); }
 .cp-send:focus-visible { outline-color: var(--cp-ink); outline-offset: 3px; }
 
-.cp-scope {
+.cp-scope-details {
   width: min(100%, var(--cp-chat));
-  margin: 9px auto 0;
+  margin: 2px auto 0;
   color: var(--cp-muted);
   font-size: 0.7rem;
-  line-height: 1.4;
-  text-align: center;
+  line-height: 1.45;
+  text-align: left;
+}
+.cp-scope-details > summary {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin-left: auto;
+  padding: 2px 4px;
+  color: var(--cp-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.cp-scope-details > summary::-webkit-details-marker { display: none; }
+.cp-scope-details > summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 5px;
+  font-size: 0.62rem;
+  transition: transform 140ms ease;
+}
+.cp-scope-details[open] > summary::before { transform: rotate(90deg); }
+.cp-scope-details > summary:hover { color: var(--cp-ink-2); }
+.cp-scope-details > p {
+  max-width: 72ch;
+  margin: 4px 0 0;
+  color: var(--cp-muted);
 }
 .cp-noscript {
   width: min(100% - 32px, var(--cp-chat));

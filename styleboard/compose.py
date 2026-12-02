@@ -284,7 +284,10 @@ def render(styles):
         </div>
       </div>
     </form>
-    <p class="cp-scope">Built locally. Prompt text only. Local narration runs only through the local launcher, after an explicit paid line and voice confirmation; this page never receives the AI33 token. Sinhala translation runs through the local launcher's A6 adapter, is view-only, and stays in this browser session; the page never receives the A6 token.</p>
+    <details class="cp-scope-details">
+      <summary>About provider use and data</summary>
+      <p>Built locally, prompt text only: AI33 narration and A6 Sinhala translation run only through the local launcher, which holds the tokens; this page never receives them. AI33 is paid after you confirm the line count and voice; A6 translation may be paid, requires a disclosure confirmation on each request, is view-only and session-only; Document Studio writes only local versioned text files and never calls a provider.</p>
+    </details>
   </div>
   </section>
   <section class="cp-tabpanel cp-tabpanel-narration" id="tab-narration" role="tabpanel" aria-labelledby="tab-narration-tab" tabindex="0" hidden>
