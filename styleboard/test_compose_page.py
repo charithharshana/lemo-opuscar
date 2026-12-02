@@ -1,8 +1,10 @@
+import hashlib
 import json
 import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 import compose
 
@@ -30,6 +32,11 @@ class ComposePageTest(unittest.TestCase):
         with open(os.path.join(HERE, 'catalog.json'), encoding='utf-8') as handle:
             cls.styles = json.load(handle)
         cls.html = compose.render(cls.styles)
+
+    def stylesheet_href(self, name, page=None):
+        match = re.search(r'<link rel="stylesheet" href="([^"]*%s[^"]*)">' % re.escape(name), page or self.html)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
 
     def test_lists_every_published_style(self):
         slugs = re.findall(r'<option value="([a-z0-9-]+)" data-name=', self.html)
@@ -463,7 +470,7 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('Load pinned profile', panel)
         self.assertIn('I approve this script as the spoken narration', panel)
         self.assertIn('Export approved script to narration source', panel)
-        self.assertIn('../assets/studio.css', self.html)
+        self.assertRegex(self.html, r'href="\.\./assets/studio\.css\?v=[0-9a-f]{12,}"')
         self.assertIn('../assets/studio.js', self.html)
         self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', 'studio.css')))
         self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', 'studio.js')))
@@ -556,12 +563,55 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('.cp-panel-head {', block)
         self.assertIn('background: var(--cp-bg);', block)
 
+    def test_stylesheets_are_fingerprinted_from_their_bytes(self):
+        for name in ('compose.css', 'studio.css'):
+            href = self.stylesheet_href(name)
+            path, separator, query = href.partition('?')
+            self.assertEqual(path, '../assets/' + name)
+            self.assertEqual(separator, '?')
+            match = re.fullmatch(r'v=([0-9a-f]+)', query)
+            self.assertIsNotNone(match, href)
+            fingerprint = match.group(1)
+            self.assertGreaterEqual(len(fingerprint), 12)
+            with open(os.path.join(HERE, 'assets', name), 'rb') as handle:
+                digest = hashlib.sha256(handle.read()).hexdigest()
+            self.assertTrue(digest.startswith(fingerprint))
+            self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', name)))
+
+    def test_stylesheet_fingerprints_are_deterministic_and_change_only_with_css_bytes(self):
+        def stylesheets(page):
+            return {name: self.stylesheet_href(name, page) for name in ('compose.css', 'studio.css')}
+
+        with tempfile.TemporaryDirectory() as temp:
+            assets = os.path.join(temp, 'assets')
+            os.makedirs(assets)
+            for name in ('compose.css', 'studio.css'):
+                with open(os.path.join(assets, name), 'wb') as handle:
+                    handle.write(('/* %s */\n' % name).encode('ascii'))
+            with mock.patch.object(compose, 'ASSETS', assets):
+                first = stylesheets(compose.render(self.styles))
+                second = stylesheets(compose.render(self.styles))
+                self.assertEqual(first, second)
+                with open(os.path.join(assets, 'compose.css'), 'ab') as handle:
+                    handle.write(b'/* changed */\n')
+                changed = stylesheets(compose.render(self.styles))
+        self.assertEqual(changed['studio.css'], first['studio.css'])
+        self.assertNotEqual(changed['compose.css'], first['compose.css'])
+
+    def test_javascript_entries_stay_unversioned_for_module_identity(self):
+        sources = re.findall(r'<script type="module" src="([^"]+)"></script>', self.html)
+        self.assertEqual(sources, ['../assets/compose.js', '../assets/studio.js'])
+        with open(os.path.join(HERE, 'assets', 'studio.js'), encoding='utf-8') as handle:
+            self.assertIn("from './compose.js'", handle.read())
+
     def test_build_writes_only_the_composer(self):
         with tempfile.TemporaryDirectory() as out:
             path, size = compose.build_compose(out, self.styles)
             self.assertTrue(os.path.isfile(path))
             self.assertGreater(size, 0)
             self.assertEqual(path, os.path.join(out, 'compose', 'index.html'))
+            with open(path, encoding='utf-8') as handle:
+                self.assertEqual(handle.read(), self.html)
 
 
 if __name__ == '__main__':

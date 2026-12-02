@@ -1927,6 +1927,13 @@ class HttpServerTest(unittest.TestCase):
         (self.site / 'index.html').write_text('index', encoding='utf-8')
         (self.site / '404.html').write_text('missing', encoding='utf-8')
         (self.site / 'media.bin').write_bytes(b'abcdef')
+        (self.site / 'compose').mkdir()
+        (self.site / 'compose' / 'index.html').write_text('current composer html', encoding='utf-8')
+        (self.site / 'assets').mkdir()
+        (self.site / 'assets' / 'compose.css').write_text('/* current compose css */', encoding='utf-8')
+        (self.site / 'assets' / 'studio.css').write_text('/* current studio css */', encoding='utf-8')
+        (self.site / 'assets' / 'compose.js').write_bytes(b'export const current = true;\n')
+        (self.site / 'assets' / 'studio.js').write_bytes(b"import './compose.js';\n")
         self.uploads = self.root / 'videos'
         self.voice, self.voice_thread = _start_voice(
             {1: {'data': [{'voice_id': 'clone_1', 'name': 'Alpha'}], 'has_more': False}}
@@ -2136,6 +2143,46 @@ class HttpServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 405)
         self.assertNotIn('access-control-allow-origin', headers)
+
+    def test_editor_static_files_bypass_conditional_cache(self):
+        future = 'Wed, 21 Oct 2099 07:28:00 GMT'
+        expected = {
+            '/compose/': 'current composer html',
+            '/compose': 'current composer html',
+            '/compose/index.html': 'current composer html',
+            serve.PREFIX + 'compose/': 'current composer html',
+            serve.PREFIX + 'compose/index.html?reload=1': 'current composer html',
+            '/assets/compose.css?v=old': '/* current compose css */',
+            serve.PREFIX + 'assets/studio.css?v=old': '/* current studio css */',
+            '/assets/compose.js': 'export const current = true;\n',
+            serve.PREFIX + 'assets/studio.js?reload=1': "import './compose.js';\n",
+        }
+        for path, body in expected.items():
+            with self.subTest(path=path):
+                status, headers, data = self.request(
+                    'GET', path, headers={'If-Modified-Since': future}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(data.decode('utf-8'), body)
+                self.assertEqual(headers.get('cache-control'), 'no-store')
+                self.assertEqual(headers.get('x-content-type-options'), 'nosniff')
+
+    def test_editor_static_head_and_other_static_caching(self):
+        future = 'Wed, 21 Oct 2099 07:28:00 GMT'
+        status, headers, body = self.request(
+            'HEAD',
+            serve.PREFIX + 'assets/compose.css?v=old',
+            headers={'If-Modified-Since': future},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'')
+        self.assertEqual(headers.get('cache-control'), 'no-store')
+        self.assertEqual(headers.get('content-length'), str(len('/* current compose css */'.encode('utf-8'))))
+        status, headers, body = self.request(
+            'GET', '/media.bin', headers={'If-Modified-Since': future}
+        )
+        self.assertEqual(status, 304)
+        self.assertEqual(body, b'')
 
     def test_static_range_behavior_is_unchanged(self):
         status, headers, body = self.request(

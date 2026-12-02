@@ -8,6 +8,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from site_config import BASE_PATH as PREFIX
 import composer_api
 
+EDITOR_STATIC_FILES = frozenset({
+    'compose/index.html',
+    'assets/compose.css',
+    'assets/studio.css',
+    'assets/compose.js',
+    'assets/studio.js',
+})
+
 
 def console_print(text):
     """Print to a console that may not encode the text (cp1252, an unusual path) without crashing."""
@@ -23,7 +31,34 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path.startswith(PREFIX): path = path[len(PREFIX) - 1:]
         return super().translate_path(path)
 
+    def _editor_static_file(self):
+        path = self.translate_path(self.path)
+        rel = os.path.relpath(path, self.directory).replace(os.sep, '/')
+        if rel in ('compose', 'compose/'):
+            rel, path = 'compose/index.html', os.path.join(path, 'index.html')
+        if rel not in EDITOR_STATIC_FILES or not os.path.isfile(path):
+            return None
+        return path
+
+    def _send_editor_static_file(self, path):
+        try:
+            handle = open(path, 'rb')
+        except OSError:
+            return super().send_head()
+        stat = os.fstat(handle.fileno())
+        self.send_response(200)
+        self.send_header('Content-Type', self.guess_type(path))
+        self.send_header('Content-Length', str(stat.st_size))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Last-Modified', self.date_time_string(stat.st_mtime))
+        self.end_headers()
+        return handle
+
     def send_head(self):
+        editor = self._editor_static_file()
+        if editor is not None:
+            return self._send_editor_static_file(editor)
         rng = self.headers.get('Range')
         path = self.translate_path(self.path)
         nf = os.path.join(self.directory, '404.html')

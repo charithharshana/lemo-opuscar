@@ -1,9 +1,18 @@
+import hashlib
 import html
 import os
 
 from site_config import REPO_URL
 
 E = html.escape
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.join(HERE, 'assets')
+CSS_FINGERPRINT_LENGTH = 12
+
+
+def css_fingerprint(name):
+    with open(os.path.join(ASSETS, name), 'rb') as handle:
+        return hashlib.sha256(handle.read()).hexdigest()[:CSS_FINGERPRINT_LENGTH]
 
 EVIDENCE_SLUGS = {'archive-lighttable', 'briefing-board', 'microscope', 'satellite-briefing', 'vintage-collage'}
 
@@ -61,6 +70,8 @@ def render(styles):
     count = len(styles)
     title = 'Composer · Lemo-Opuscar'
     desc = 'Describe a film in your own words and compose a ready-to-copy production prompt for the Lemo-Opuscar video skill. The prompt is text only; optional local narration runs through the local launcher after an explicit paid confirmation.'
+    compose_css = css_fingerprint('compose.css')
+    studio_css = css_fingerprint('studio.css')
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -73,8 +84,8 @@ def render(styles):
 <meta name="robots" content="noindex">
 <link rel="preload" href="../fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../assets/compose.css">
-<link rel="stylesheet" href="../assets/studio.css">
+<link rel="stylesheet" href="../assets/compose.css?v={compose_css}">
+<link rel="stylesheet" href="../assets/studio.css?v={studio_css}">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 </head>
 <body>

@@ -18,7 +18,7 @@
 #    data-bench), it has the film and sheet a swap takes (main > .plate#film, main > .sheet); the bench file parses, holds the 15
 #    stations, the finale, the ruler, the screening room and the track, and its search index lists every style; every link and
 #    picture in it resolves from a style page of that language, and every card opens a style page.
-import html.parser, json, os, re, sys
+import hashlib, html.parser, json, os, re, sys
 from urllib.parse import urlsplit, unquote
 
 SITE = sys.argv[1] if len(sys.argv) > 1 else '_site'
@@ -165,6 +165,21 @@ else:
             + ', '.join(sorted(compose.duplicate_ids))
         )
     compose_raw = open(os.path.join(SITE, 'compose/index.html'), encoding='utf-8').read()
+    for name in ('compose.css', 'studio.css'):
+        match = re.search(r'<link rel="stylesheet" href="\.\./assets/%s\?v=([0-9a-f]{12,64})">' % re.escape(name), compose_raw)
+        if not match:
+            bad.append(f'compose/index.html: {name} is not content-fingerprinted')
+            continue
+        try:
+            digest = hashlib.sha256(open(os.path.join(SITE, 'assets', name), 'rb').read()).hexdigest()
+        except OSError:
+            bad.append(f'compose/index.html: {name} fingerprint points at no asset')
+            continue
+        if not digest.startswith(match.group(1)):
+            bad.append(f'compose/index.html: {name} fingerprint is stale')
+    module_entries = re.findall(r'<script type="module" src="([^"]+)"></script>', compose_raw)
+    if module_entries != ['../assets/compose.js', '../assets/studio.js']:
+        bad.append('compose/index.html: compose.js and studio.js must load once from unversioned module URLs')
     style_select = re.search(r'<select id="style".*?</select>', compose_raw, re.S)
     compose_options = (
         set(re.findall(r'<option value="([\w-]+)" data-name=', style_select.group(0)))
