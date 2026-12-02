@@ -32,7 +32,7 @@ bad = []
 
 class Scan(html.parser.HTMLParser):
     def __init__(self):
-        super().__init__(); self.refs, self.ids, self.lang, self.alts, self.images, self.base, self.noindex = [], set(), None, {}, [], None, False
+        super().__init__(); self.refs, self.ids, self.duplicate_ids, self.lang, self.alts, self.images, self.base, self.noindex = [], set(), set(), None, {}, [], None, False
         self.html, self.classes = {}, set()
         self.scripts, self._in = {}, None
 
@@ -40,7 +40,9 @@ class Scan(html.parser.HTMLParser):
         a = dict(a)
         if tag == 'html': self.lang, self.html = a.get('lang'), a
         if tag == 'base': self.base = a.get('href')
-        if 'id' in a: self.ids.add(a['id'])
+        if 'id' in a:
+            if a['id'] in self.ids: self.duplicate_ids.add(a['id'])
+            self.ids.add(a['id'])
         for c in (a.get('class') or '').split(): self.classes.add(f'{tag}.{c}')
         if tag == 'link' and a.get('rel') == 'alternate' and a.get('hreflang'): self.alts[a['hreflang']] = a['href']
         if tag == 'meta' and (a.get('property') == 'og:image' or a.get('name') == 'twitter:image'): self.images.append(a['content'])
@@ -137,11 +139,45 @@ else:
         bad.append('compose/index.html: the English-only composer should not declare language alternates')
     if not {'compose-form', 'prompt-preview', 'copy-prompt', 'copy-status'} <= compose.ids:
         bad.append('compose/index.html: the composer form, preview, copy button, or status is missing')
+    studio_ids = {
+        'studio-panel', 'studio-project', 'studio-channel', 'studio-profile-status',
+        'studio-pin-profile', 'studio-load-profile', 'studio-brief', 'studio-runtime',
+        'studio-channel-research', 'studio-pin-research', 'studio-research-status',
+        'studio-competitors',
+        'studio-thumbnails', 'studio-thumbnail-authorized', 'studio-image-authorized',
+        'studio-image-reference', 'studio-image-reference-options', 'studio-generate-channel', 'studio-generate-script',
+        'studio-generate-metadata', 'studio-handoff', 'studio-copy', 'studio-save',
+        'studio-result', 'studio-result-status',
+        'studio-records', 'studio-refresh-records',
+        'studio-evidence', 'studio-save-evidence', 'studio-evidence-status',
+        'studio-import', 'studio-import-preview',
+        'studio-parse', 'studio-approve', 'studio-export', 'studio-status',
+    }
+    missing_studio = sorted(studio_ids - compose.ids)
+    if missing_studio:
+        bad.append(
+            'compose/index.html: Document Studio is missing '
+            + ', '.join(missing_studio)
+        )
+    if compose.duplicate_ids:
+        bad.append(
+            'compose/index.html: duplicate ids: '
+            + ', '.join(sorted(compose.duplicate_ids))
+        )
     compose_raw = open(os.path.join(SITE, 'compose/index.html'), encoding='utf-8').read()
-    compose_options = set(re.findall(r'<option value="([\w-]+)" data-name=', compose_raw))
+    style_select = re.search(r'<select id="style".*?</select>', compose_raw, re.S)
+    compose_options = (
+        set(re.findall(r'<option value="([\w-]+)" data-name=', style_select.group(0)))
+        if style_select
+        else set()
+    )
     if compose_options != compose_expected:
         bad.append(f'compose/index.html: {len(compose_options)} style options, the catalog has {len(compose_expected)}')
-    if re.search(r'<(video|audio|iframe)\b', compose_raw):
+    media_tags = re.findall(r'<(?:video|audio|iframe)\b[^>]*>', compose_raw)
+    if any(
+        not (tag.startswith('<audio class="cp-narration-audio"') and 'src=' not in tag)
+        for tag in media_tags
+    ):
         bad.append('compose/index.html: the composer should embed no media')
 benches, n_bench_refs = {}, 0
 for lang, pre in (('en', ''), ('zh', 'zh/')):

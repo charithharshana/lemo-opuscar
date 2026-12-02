@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import http.client
 import http.server
 import io
@@ -17,6 +18,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import narration_source
 
 import composer_api
 import serve
@@ -1226,6 +1228,54 @@ class NarrationJobTest(unittest.TestCase):
         self.assertEqual(resumed['status'], 'completed')
         self.assertEqual(resumed['jobId'], state['jobId'])
 
+    def test_approved_export_is_the_source_used_by_narration_start(self):
+        process = _FakeNarrationProcess([
+            'l001\t1.250s\tgenerated\tASR done\n',
+            'l002\t0.900s\tgenerated\tASR done\n',
+        ])
+        api = self.make_api(process)
+        exported = api.export_approved_script({
+            'project': 'film',
+            'approved': True,
+            'sentences': [
+                {'id': 'l001', 'text': 'First approved sentence.'},
+                {'id': 'l002', 'text': 'Second approved sentence.'},
+            ],
+            'approval': {'sentenceCount': 2},
+        })
+        source = api.narration_payload('film')['source']
+        self.assertTrue(source['saved'])
+        self.assertEqual(source['revision'], exported['revision'])
+        started = api.start_narration({
+            'project': 'film',
+            'sourceRevision': exported['revision'],
+            'voice': {
+                'id': composer_api.DEFAULT_VOICE_ID,
+                'name': composer_api.DEFAULT_VOICE_NAME,
+            },
+            'noAsr': False,
+            'confirm': {
+                'sentences': 2,
+                'voiceId': composer_api.DEFAULT_VOICE_ID,
+                'voiceName': composer_api.DEFAULT_VOICE_NAME,
+            },
+        })
+        self.assertEqual(started['sourceRevision'], exported['revision'])
+        self.assertEqual(self.wait_for(api)['status'], 'completed')
+        lines = json.loads(
+            (self.project / 'voice' / 'composer-lines.json').read_text(encoding='utf-8')
+        )
+        self.assertEqual(lines, [
+            {'id': 'l001', 'text': 'First approved sentence.'},
+            {'id': 'l002', 'text': 'Second approved sentence.'},
+        ])
+        source_record = json.loads(
+            (self.project / 'voice' / 'source.json').read_text(encoding='utf-8')
+        )
+        canonical = narration_source.canonical_source(source_record)
+        self.assertEqual(canonical['lines'], lines)
+        self.assertEqual(canonical['revision'], exported['revision'])
+
     def test_retry_only_lines_reach_the_helper_as_only_and_forced_retry(self):
         process = _FakeNarrationProcess(['l002\t1.000s\tgenerated\tASR done\n'])
         api = self.make_api(process)
@@ -1278,6 +1328,31 @@ class NarrationJobTest(unittest.TestCase):
         self.assertEqual(command[command.index('--voice-name') + 1], 'Voice One')
         self.assertNotIn('--voice-id', command)
         self.assertIn('--no-asr', command)
+
+    def test_export_refuses_while_a_narration_job_is_running(self):
+        gate = threading.Event()
+        process = _FakeNarrationProcess(['l001\t1.000s\tgenerated\n'], gate=gate)
+        api = self.make_api(process)
+        source = self.save_source(api)
+        api.start_narration(self.payload(source))
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            state = api.narration_status('film')
+            if state['processed'] >= 1:
+                break
+            time.sleep(0.01)
+        else:
+            self.fail('narration job did not report progress')
+        with self.assertRaises(composer_api.NarrationError) as caught:
+            api.export_approved_script({
+                'project': 'film',
+                'approved': True,
+                'sentences': [{'id': 'l001', 'text': 'One approved sentence.'}],
+                'approval': {'sentenceCount': 1},
+            })
+        self.assertEqual(caught.exception.status, 409)
+        gate.set()
+        self.wait_for(api)
 
     def test_one_job_at_a_time_and_stop_finishes_the_current_line(self):
         gate = threading.Event()
@@ -1717,6 +1792,130 @@ class NarrationHttpTest(unittest.TestCase):
         status, headers, data = self.request('GET', '/api/composer/narration/audio?project=film&id=missing')
         self.assertEqual(status, 404)
 
+    def test_studio_records_version_without_overwrite_and_refresh(self):
+        body = json.dumps({
+            'project': 'film',
+            'kind': 'channel',
+            'title': 'Channel research',
+            'text': 'First saved channel research.',
+            'inputs': {
+                'channelProfile': 'Garden Lab',
+                'videoBrief': 'Tomatoes in buckets.',
+                'competitorUrls': ['https://www.youtube.com/@one'],
+                'thumbnailRefs': ['D:\\refs\\one.jpg'],
+                'thumbnailAuthorized': False,
+            },
+        }).encode('utf-8')
+        status, headers, data = self.request(
+            'POST', '/api/composer/studio/records', body=body, headers=self.post_headers(token=False)
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST', '/api/composer/studio/records', body=body, headers=self.post_headers()
+        )
+        self.assertEqual(status, 200)
+        first = _json_body(data)['record']
+        self.assertEqual(first['version'], 1)
+        second_payload = json.loads(body)
+        second_payload['text'] = 'Second saved channel research.'
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/studio/records',
+            body=json.dumps(second_payload).encode('utf-8'),
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 200)
+        second = _json_body(data)['record']
+        self.assertEqual(second['version'], 2)
+        status, headers, data = self.request('GET', '/api/composer/studio/records?project=film')
+        self.assertEqual(status, 200)
+        listing = _json_body(data)
+        self.assertEqual([item['version'] for item in listing['records']], [2, 1])
+        self.assertEqual(listing['latest']['channel']['text'], 'Second saved channel research.')
+        self.assertEqual(listing['counts']['channel'], 2)
+        self.assertNotIn(b'fake-token', data)
+        files = sorted((self.project / 'studio' / 'channel').glob('*.json'))
+        self.assertEqual(len(files), 2)
+
+    def test_studio_export_requires_approval_and_writes_the_narration_source(self):
+        source_path = self.project / 'voice' / 'source.json'
+        body = json.dumps({
+            'project': 'film',
+            'approved': True,
+            'sentences': [
+                {'id': 'l001', 'text': 'First complete sentence.'},
+                {'id': 'l002', 'text': 'Second complete sentence.'},
+            ],
+            'approval': {'sentenceCount': 2},
+        }).encode('utf-8')
+        status, headers, data = self.request(
+            'POST', '/api/composer/studio/export', body=body, headers=self.post_headers(token=False)
+        )
+        self.assertEqual(status, 403)
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+        status, headers, data = self.request(
+            'POST', '/api/composer/studio/export', body=body, headers=self.post_headers()
+        )
+        self.assertEqual(status, 200)
+        exported = _json_body(data)
+        self.assertEqual(exported['count'], 2)
+        self.assertEqual(exported['sourceFile'], 'voice/source.json')
+        self.assertEqual(exported['linesFile'], 'voice/composer-lines.json')
+        lines = json.loads((self.project / 'voice' / 'composer-lines.json').read_text(encoding='utf-8'))
+        self.assertEqual(lines, [
+            {'id': 'l001', 'text': 'First complete sentence.'},
+            {'id': 'l002', 'text': 'Second complete sentence.'},
+        ])
+        source = narration_source.canonical_source(
+            json.loads(source_path.read_text(encoding='utf-8'))
+        )
+        self.assertEqual(source['lines'], lines)
+        self.assertEqual(source['revision'], exported['revision'])
+        unapproved = json.loads(body)
+        unapproved['approved'] = False
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/studio/export',
+            body=json.dumps(unapproved).encode('utf-8'),
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(
+            json.loads((self.project / 'voice' / 'composer-lines.json').read_text(encoding='utf-8')),
+            lines,
+        )
+        bad = json.loads(body)
+        bad['sentences'][0]['source'] = 'https://example.com'
+        status, headers, data = self.request(
+            'POST',
+            '/api/composer/studio/export',
+            body=json.dumps(bad).encode('utf-8'),
+            headers=self.post_headers(),
+        )
+        self.assertEqual(status, 400)
+
+    def test_studio_profile_pin_is_versioned_and_requires_token(self):
+        body = json.dumps({
+            'channelProfile': 'Garden Lab, pinned profile.',
+        }).encode('utf-8')
+        status, headers, data = self.request(
+            'POST', '/api/composer/studio/profile', body=body, headers=self.post_headers(token=False)
+        )
+        self.assertEqual(status, 403)
+        status, headers, data = self.request(
+            'POST', '/api/composer/studio/profile', body=body, headers=self.post_headers()
+        )
+        self.assertEqual(status, 200)
+        record = _json_body(data)['profile']
+        self.assertEqual(record['kind'], 'profile')
+        self.assertEqual(record['version'], 1)
+        status, headers, data = self.request('GET', '/api/composer/studio/profile')
+        self.assertEqual(status, 200)
+        pinned = _json_body(data)['profile']
+        self.assertEqual(pinned['text'], 'Garden Lab, pinned profile.')
+        self.assertEqual(pinned['version'], 1)
+        self.assertNotIn(b'fake-token', data)
+
 
 class HttpServerTest(unittest.TestCase):
     def setUp(self):
@@ -1996,6 +2195,408 @@ class HttpServerTest(unittest.TestCase):
             return response.status, {key.lower(): value for key, value in response.getheaders()}, data
         finally:
             connection.close()
+
+
+class StudioStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.uploads = self.root / 'videos'
+        self.project = self.uploads / 'film'
+        (self.project / 'assets').mkdir(parents=True)
+        self.commands = []
+        self.api = self.make_api()
+
+    def make_api(self):
+        def factory(command, **kwargs):
+            self.commands.append((command, kwargs))
+            return _FakeNarrationProcess()
+
+        return composer_api.ComposerAPI(
+            repo_root=self.root,
+            upload_root=self.uploads,
+            token_provider=lambda: 'fake-token',
+            voice_cache_ttl=0,
+            process_factory=factory,
+            process_check=lambda pid: False,
+        )
+
+    def record(self, **overrides):
+        payload = {
+            'project': 'film',
+            'kind': 'channel',
+            'title': 'Channel research',
+            'text': 'A channel research brief with evidence.',
+            'inputs': {
+                'channelProfile': 'Garden Lab',
+                'videoBrief': 'Tomatoes in buckets.',
+                'competitorUrls': ['https://www.youtube.com/@one', 'https://www.youtube.com/@two'],
+                'thumbnailRefs': ['D:\\refs\\one.jpg'],
+                'thumbnailAuthorized': False,
+            },
+        }
+        payload.update(overrides)
+        return payload
+
+    def export(self, **overrides):
+        payload = {
+            'project': 'film',
+            'approved': True,
+            'sentences': [
+                {'id': 'l001', 'text': 'First complete sentence.'},
+                {'id': 'l002', 'text': 'Second complete sentence.'},
+            ],
+            'approval': {'sentenceCount': 2},
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_records_are_append_only_and_survive_a_refresh(self):
+        first = self.api.save_studio_record(self.record(text='Version one channel research.'))['record']
+        second = self.api.save_studio_record(self.record(text='Version two channel research.'))['record']
+        self.assertEqual(first['version'], 1)
+        self.assertEqual(second['version'], 2)
+        files = sorted((self.project / 'studio' / 'channel').glob('*.json'))
+        self.assertEqual(len(files), 2)
+        first_file = next(path for path in files if path.name.endswith(f"{first['id']}.json"))
+        self.assertEqual(json.loads(first_file.read_text(encoding='utf-8'))['text'], 'Version one channel research.')
+        refreshed = self.make_api().list_studio_records('film')
+        self.assertEqual([item['version'] for item in refreshed['records']], [2, 1])
+        self.assertEqual(refreshed['latest']['channel']['text'], 'Version two channel research.')
+        self.assertEqual(refreshed['counts'], {'channel': 2})
+        self.assertNotIn('fake-token', json.dumps(refreshed))
+
+    def test_returned_results_are_saved_separately_from_handoff_prompts(self):
+        prompt = 'Channel research handoff prompt for the agent.'
+        result = 'Returned channel research with sources and retrieval dates.'
+        record = self.api.save_studio_record(
+            self.record(prompt=prompt, text=result)
+        )['record']
+        self.assertEqual(record['text'], result)
+        self.assertEqual(record['prompt'], prompt)
+        self.assertEqual(
+            record['revision'], hashlib.sha256(result.encode('utf-8')).hexdigest()
+        )
+        stored = json.loads(
+            next((self.project / 'studio' / 'channel').glob('*.json')).read_text(
+                encoding='utf-8'
+            )
+        )
+        self.assertEqual(stored['text'], result)
+        self.assertEqual(stored['prompt'], prompt)
+        listing = self.api.list_studio_records('film')
+        self.assertEqual(listing['latest']['channel']['text'], result)
+        self.assertEqual(listing['latest']['channel']['prompt'], prompt)
+
+    def test_channel_research_reference_is_checked_and_round_trips(self):
+        text = 'Saved competitor research with a recent and popular video mix.'
+        revision = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        inputs = {
+            'channelProfile': 'Garden Lab',
+            'channelResearchId': 'rec_research1',
+            'channelResearchVersion': 3,
+            'channelResearchRevision': revision,
+            'channelResearchText': text,
+        }
+        record = self.api.save_studio_record(
+            self.record(kind='script', text='Clean narration.', inputs=inputs)
+        )['record']
+        self.assertEqual(record['inputs']['channelResearchId'], 'rec_research1')
+        self.assertEqual(record['inputs']['channelResearchVersion'], 3)
+        self.assertEqual(record['inputs']['channelResearchRevision'], revision)
+        self.assertEqual(record['inputs']['channelResearchText'], text)
+        bad = dict(inputs, channelResearchRevision='0' * 64)
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_record(
+                self.record(kind='script', text='Clean narration.', inputs=bad)
+            )
+        self.assertEqual(error.exception.status, 400)
+        incomplete = {key: value for key, value in inputs.items() if key != 'channelResearchText'}
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_record(
+                self.record(kind='script', text='Clean narration.', inputs=incomplete)
+            )
+        self.assertEqual(error.exception.status, 400)
+
+    def test_script_and_evidence_records_are_independent(self):
+        script = self.api.save_studio_record(
+            self.record(kind='script', title='Script research', text='Clean narration.')
+        )['record']
+        evidence = self.api.save_studio_record(
+            self.record(
+                kind='evidence',
+                title='Evidence appendix',
+                text='Claim | Verified | Source | Retrieved',
+            )
+        )['record']
+        self.assertEqual(script['version'], 1)
+        self.assertEqual(evidence['version'], 1)
+        listing = self.api.list_studio_records('film')
+        self.assertEqual(listing['counts'], {'script': 1, 'evidence': 1})
+        self.assertEqual(listing['latest']['script']['text'], 'Clean narration.')
+        self.assertEqual(
+            listing['latest']['evidence']['text'],
+            'Claim | Verified | Source | Retrieved',
+        )
+
+    def test_profile_reference_must_match_the_saved_profile_text(self):
+        profile = 'Garden Lab, pinned profile.'
+        revision = hashlib.sha256(profile.encode('utf-8')).hexdigest()
+        record = self.api.save_studio_record(
+            self.record(
+                inputs={
+                    'channelProfile': profile,
+                    'channelProfileId': 'rec_abc12345',
+                    'channelProfileVersion': 2,
+                    'channelProfileRevision': revision,
+                }
+            )
+        )['record']
+        self.assertEqual(record['inputs']['channelProfileRevision'], revision)
+        bad = {
+            'channelProfile': profile + ' Edited without pinning.',
+            'channelProfileId': 'rec_abc12345',
+            'channelProfileVersion': 2,
+            'channelProfileRevision': revision,
+        }
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_record(self.record(inputs=bad))
+        self.assertEqual(error.exception.status, 400)
+
+    def test_record_inputs_preserve_and_bound_the_runtime_target(self):
+        record = self.api.save_studio_record(
+            self.record(
+                inputs={'channelProfile': 'Garden Lab', 'runtimeTarget': '9 minutes'}
+            )
+        )['record']
+        self.assertEqual(record['inputs']['runtimeTarget'], '9 minutes')
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_record(
+                self.record(
+                    inputs={
+                        'channelProfile': 'Garden Lab',
+                        'runtimeTarget': 'x' * 201,
+                    }
+                )
+            )
+        self.assertEqual(error.exception.status, 400)
+
+    def test_versions_are_independent_per_kind(self):
+        self.api.save_studio_record(self.record())
+        script = self.api.save_studio_record(self.record(kind='script', title='Script research', text='Narration plan.'))['record']
+        metadata = self.api.save_studio_record(self.record(kind='metadata', title='Metadata research', text='Metadata plan.'))['record']
+        self.assertEqual(script['version'], 1)
+        self.assertEqual(metadata['version'], 1)
+        listing = self.api.list_studio_records('film')
+        self.assertEqual(listing['counts'], {'channel': 1, 'script': 1, 'metadata': 1})
+        self.assertEqual(listing['latest']['script']['text'], 'Narration plan.')
+
+    def test_unicode_record_is_listable_and_versioning_does_not_overwrite(self):
+        text = 'සිංහල පරිවර්තනය ' * 12000
+        self.assertLessEqual(len(text), composer_api.STUDIO_MAX_TEXT_CHARS)
+        first = self.api.save_studio_record(self.record(text=text))['record']
+        self.assertEqual(first['version'], 1)
+        listing = self.api.list_studio_records('film')
+        listed = next(item for item in listing['records'] if item['id'] == first['id'])
+        self.assertEqual(listed['text'], text.strip())
+        self.assertEqual(listing['latest']['channel']['id'], first['id'])
+        second = self.api.save_studio_record(self.record(text='Second channel research.'))['record']
+        self.assertEqual(second['version'], 2)
+        files = sorted((self.project / 'studio' / 'channel').glob('*.json'))
+        self.assertEqual(len(files), 2)
+        first_file = next(path for path in files if path.name.endswith(f"{first['id']}.json"))
+        self.assertEqual(json.loads(first_file.read_text(encoding='utf-8'))['text'], text.strip())
+
+    def test_profile_is_pinned_independently_of_video_projects(self):
+        first = self.api.save_studio_profile({
+            'channelProfile': 'Garden Lab, first profile.',
+        })['profile']
+        second = self.api.save_studio_profile({
+            'channelProfile': 'Garden Lab, refined profile.',
+        })['profile']
+        self.assertEqual(first['kind'], 'profile')
+        self.assertEqual(first['version'], 1)
+        self.assertEqual(second['version'], 2)
+        pinned = self.api.get_studio_profile()
+        self.assertEqual(pinned['profile']['text'], 'Garden Lab, refined profile.')
+        self.assertEqual(pinned['profile']['version'], 2)
+        files = sorted((self.uploads / '.studio' / 'channel').glob('*.json'))
+        self.assertEqual(len(files), 2)
+        first_file = next(path for path in files if path.name.endswith(f"{first['id']}.json"))
+        self.assertEqual(
+            json.loads(first_file.read_text(encoding='utf-8'))['text'],
+            'Garden Lab, first profile.',
+        )
+        projects = self.api.list_projects()['projects']
+        self.assertNotIn('studio', [project['slug'] for project in projects])
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_profile({'channelProfile': '   '})
+        self.assertEqual(error.exception.status, 400)
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_profile({'channelProfile': 'ok', 'extra': True})
+        self.assertEqual(error.exception.status, 400)
+
+    def test_record_inputs_preserve_pinned_channel_profile_identity(self):
+        revision = hashlib.sha256(b'Garden Lab').hexdigest()
+        payload = self.record(inputs={
+            'channelProfile': 'Garden Lab',
+            'channelProfileId': 'rec_abc12345',
+            'channelProfileVersion': 2,
+            'channelProfileRevision': revision,
+        })
+        record = self.api.save_studio_record(payload)['record']
+        self.assertEqual(record['inputs']['channelProfileId'], 'rec_abc12345')
+        self.assertEqual(record['inputs']['channelProfileVersion'], 2)
+        self.assertEqual(record['inputs']['channelProfileRevision'], revision)
+
+    def test_records_reject_unsupported_structure_and_secrets(self):
+        cases = [
+            self.record(kind='video'),
+            self.record(extra='unsupported'),
+            self.record(inputs={'unknown': 'value'}),
+            self.record(inputs={'channelProfile': 'ok', 'competitorUrls': 'not a list'}),
+            self.record(inputs={'channelProfile': 'ok', 'imageReferenceAuthorized': 'yes'}),
+            self.record(inputs={'channelProfile': 'ok', 'imageReference': 'x' * 2049}),
+            self.record(text='AI33_API=super-secret-value'),
+            self.record(text='A6_API=super-secret-value'),
+            self.record(inputs={'channelProfile': 'A6_API=super-secret-value'}),
+            self.record(inputs={'imageReference': 'A6_API=super-secret-value'}),
+            self.record(inputs={'competitorUrls': ['A6_API=super-secret-value']}),
+            self.record(text='Bearer abcdefghijklmnopqrstuvwxyz012345'),
+            self.record(title='x' * 201),
+            self.record(text=''),
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(composer_api.NarrationError) as error:
+                    self.api.save_studio_record(payload)
+                self.assertEqual(error.exception.status, 400)
+        self.assertFalse((self.project / 'studio').exists())
+
+    def test_records_require_an_existing_safe_project(self):
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_record(self.record(project='../escape'))
+        self.assertEqual(error.exception.status, 400)
+        with self.assertRaises(composer_api.NarrationError) as error:
+            self.api.save_studio_record(self.record(project='missing'))
+        self.assertEqual(error.exception.status, 404)
+
+    def test_video_project_named_studio_stays_reachable(self):
+        (self.uploads / 'studio').mkdir(exist_ok=True)
+        record = self.api.save_studio_record(
+            self.record(project='studio', text='A video project named studio.')
+        )['record']
+        self.assertEqual(record['version'], 1)
+        listing = self.api.list_studio_records('studio')
+        self.assertEqual(listing['latest']['channel']['text'], 'A video project named studio.')
+        projects = self.api.list_projects()['projects']
+        self.assertIn('studio', [project['slug'] for project in projects])
+
+    @unittest.skipUnless(hasattr(os, 'symlink'), 'symlinks unavailable')
+    def test_studio_directory_symlink_is_rejected(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        try:
+            os.symlink(outside, self.project / 'studio', target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlink creation not permitted')
+        with self.assertRaises(composer_api.NarrationError):
+            self.api.save_studio_record(self.record())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_export_writes_the_approved_narration_source_and_derived_lines(self):
+        result = self.api.export_approved_script(self.export())
+        self.assertEqual(result['count'], 2)
+        self.assertEqual(result['sourceFile'], 'voice/source.json')
+        self.assertEqual(result['linesFile'], 'voice/composer-lines.json')
+        path = self.project / 'voice' / 'composer-lines.json'
+        lines = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(lines, [
+            {'id': 'l001', 'text': 'First complete sentence.'},
+            {'id': 'l002', 'text': 'Second complete sentence.'},
+        ])
+        self.assertTrue(all(list(item) == ['id', 'text'] for item in lines))
+        source_path = self.project / 'voice' / 'source.json'
+        source_record = json.loads(source_path.read_text(encoding='utf-8'))
+        source = narration_source.canonical_source(source_record)
+        self.assertEqual(source['revision'], result['revision'])
+        self.assertEqual(source['lines'], lines)
+        self.assertEqual(source['text'], 'First complete sentence. Second complete sentence.')
+        self.assertNotIn('source', source_record['lines'][0])
+        self.assertNotIn('metadata', source_record['lines'][0])
+        self.assertFalse((self.project / 'voice' / 'out').exists())
+        self.assertEqual(self.commands, [])
+
+    def test_export_collapses_whitespace_before_checking_the_line_limits(self):
+        result = self.api.export_approved_script(
+            self.export(
+                sentences=[{'id': 'l001', 'text': '  One   sentence\nwith a break.  '}],
+                approval={'sentenceCount': 1},
+            )
+        )
+        self.assertEqual(result['count'], 1)
+        source = json.loads(
+            (self.project / 'voice' / 'source.json').read_text(encoding='utf-8')
+        )
+        self.assertEqual(source['lines'][0]['text'], 'One sentence with a break.')
+        padded = self.api.export_approved_script(
+            self.export(
+                sentences=[{'id': 'l001', 'text': f"a{' ' * 5000}b."}],
+                approval={'sentenceCount': 1},
+            )
+        )
+        self.assertEqual(padded['count'], 1)
+
+    def test_export_requires_explicit_approval_and_an_exact_count(self):
+        voice_dir = self.project / 'voice'
+        for payload in (
+            self.export(approved=False),
+            self.export(approved='yes'),
+            {key: value for key, value in self.export().items() if key != 'approved'},
+            {key: value for key, value in self.export().items() if key != 'approval'},
+            self.export(approval={'sentenceCount': 1}),
+            self.export(approval={'sentenceCount': 2, 'extra': True}),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(composer_api.NarrationError) as error:
+                    self.api.export_approved_script(payload)
+                self.assertEqual(error.exception.status, 400)
+                self.assertFalse((voice_dir / 'composer-lines.json').exists())
+                self.assertFalse((voice_dir / 'source.json').exists())
+
+    def test_export_rejects_invalid_or_unsupported_sentences(self):
+        cases = [
+            self.export(sentences=[]),
+            self.export(sentences='not a list'),
+            self.export(sentences=[{'id': 'l001', 'text': 'One.', 'source': 'https://example.com'}]),
+            self.export(sentences=[{'id': 'l001', 'text': 'One.', 'metadata': {'title': 'A'}}]),
+            self.export(sentences=[{'id': 'l001', 'text': 'One.', 'speed': 1.1}]),
+            self.export(sentences=[{'id': '../escape', 'text': 'One.'}]),
+            self.export(sentences=[{'id': 'l001', 'text': '   '}]),
+            self.export(sentences=[{'id': 'l001', 'text': 'One.'}, {'id': 'l001', 'text': 'Two.'}]),
+            self.export(sentences=[{'id': 'l001'}]),
+            self.export(extra='unsupported'),
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(composer_api.NarrationError) as error:
+                    self.api.export_approved_script(payload)
+                self.assertEqual(error.exception.status, 400)
+        self.assertFalse((self.project / 'voice' / 'composer-lines.json').exists())
+        self.assertFalse((self.project / 'voice' / 'source.json').exists())
+
+    def test_export_is_bounded_by_line_and_total_limits(self):
+        long_text = 'word ' * 801
+        too_long = self.export(sentences=[{'id': 'l001', 'text': long_text}], approval={'sentenceCount': 1})
+        with self.assertRaises(composer_api.NarrationError):
+            self.api.export_approved_script(too_long)
+        too_many = self.export(
+            sentences=[{'id': f'l{index:03d}', 'text': 'One.'} for index in range(1, 502)],
+            approval={'sentenceCount': 501},
+        )
+        with self.assertRaises(composer_api.NarrationError):
+            self.api.export_approved_script(too_many)
 
 
 if __name__ == '__main__':

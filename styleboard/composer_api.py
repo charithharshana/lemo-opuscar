@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import http.client
 import importlib.util
 import ipaddress
@@ -156,6 +157,40 @@ NARRATION_STATUSES = frozenset(
         "orphaned",
         "unknown",
     }
+)
+
+STUDIO_DIR = "studio"
+STUDIO_HANDOFF_KINDS = ("channel", "script", "metadata")
+STUDIO_PROFILE_KIND = "profile"
+STUDIO_KINDS = ("channel", "script", "evidence", "metadata")
+STUDIO_PROFILE_OWNER = "__channel__"
+STUDIO_PROFILE_ROOT = ".studio"
+STUDIO_PROFILE_STORE = "channel"
+STUDIO_KIND_TITLES = {
+    "channel": "Channel research",
+    "script": "Script research",
+    "evidence": "Evidence appendix",
+    "metadata": "Metadata research",
+    "profile": "Channel profile",
+}
+STUDIO_MAX_RECORDS = 500
+STUDIO_MAX_TITLE_CHARS = 200
+STUDIO_MAX_TEXT_CHARS = 200000
+STUDIO_MAX_PROMPT_CHARS = 200000
+STUDIO_MAX_RUNTIME_CHARS = 200
+STUDIO_MAX_RECORD_BYTES = 2000000
+STUDIO_MAX_COMPETITORS = 12
+STUDIO_MAX_THUMBNAILS = 20
+STUDIO_MAX_URL_CHARS = 2048
+STUDIO_MAX_PROFILE_CHARS = 8000
+STUDIO_MAX_BRIEF_CHARS = 8000
+STUDIO_MAX_IMAGE_REFERENCE_CHARS = 2048
+STUDIO_SECRET_RE = re.compile(
+    r"(?:AI33_API|A6_API(?:_KEY|_TOKEN)?|OPENAI_API_KEY|ANTHROPIC_API_KEY|GOOGLE_API_KEY|API_KEY|API-KEY|PASSWORD|SECRET|TOKEN)"
+    r"\s*[=:]\s*\S+"
+    r"|Bearer\s+[A-Za-z0-9._~+/-]{16,}"
+    r"|sk-[A-Za-z0-9]{16,}",
+    re.IGNORECASE,
 )
 
 _ENV_LOCK = threading.Lock()
@@ -467,7 +502,7 @@ def narration_now() -> str:
 def _normalize_narration_text(value: Any) -> str:
     if not isinstance(value, str):
         raise NarrationError("each sentence needs text")
-    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = re.sub(r"\s+", " ", value.replace("\r\n", "\n").replace("\r", "\n")).strip()
     if not text:
         raise NarrationError("each sentence needs text")
     if len(text) > NARRATION_MAX_TEXT_CHARS:
@@ -475,8 +510,6 @@ def _normalize_narration_text(value: Any) -> str:
             f"each sentence must be {NARRATION_MAX_TEXT_CHARS} characters or fewer"
         )
     for char in text:
-        if char in "\n\t":
-            continue
         if unicodedata.category(char) in ("Cc", "Cs") or char in _BIDI_CONTROLS:
             raise NarrationError("sentence text contains unsupported characters")
     return text
@@ -745,6 +778,338 @@ def normalize_narration_ids(value: Any, label: str) -> list[str] | None:
     if not ids:
         raise NarrationError(f"select at least one line for {label}")
     return ids
+
+
+def _studio_has_secret(text: str) -> bool:
+    return bool(STUDIO_SECRET_RE.search(text))
+
+
+def _normalize_studio_text(
+    value: Any, label: str, limit: int, *, single_line: bool = False
+) -> str:
+    if not isinstance(value, str):
+        raise NarrationError(f"{label} must be text")
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise NarrationError(f"{label} is required")
+    if single_line:
+        text = " ".join(part for part in text.splitlines() if part.strip())
+    if len(text) > limit:
+        raise NarrationError(f"{label} must be {limit} characters or fewer")
+    for char in text:
+        if char in "\n\t":
+            continue
+        if unicodedata.category(char) in ("Cc", "Cs") or char in _BIDI_CONTROLS:
+            raise NarrationError(f"{label} contains unsupported characters")
+    if _studio_has_secret(text):
+        raise NarrationError(f"{label} must not contain secrets")
+    return text
+
+
+def _normalize_studio_string_list(
+    value: Any, label: str, limit: int, max_chars: int
+) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise NarrationError(f"{label} must be a list")
+    if len(value) > limit:
+        raise NarrationError(f"{label} may contain at most {limit} entries")
+    items: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str):
+            raise NarrationError(f"each {label} entry must be text")
+        text = item.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            continue
+        if "\n" in text:
+            raise NarrationError(f"each {label} entry must be one line")
+        if len(text) > max_chars:
+            raise NarrationError(f"each {label} entry must be {max_chars} characters or fewer")
+        for char in text:
+            if unicodedata.category(char) in ("Cc", "Cs") or char in _BIDI_CONTROLS:
+                raise NarrationError(f"{label} contains unsupported characters")
+        if _studio_has_secret(text):
+            raise NarrationError(f"{label} must not contain secrets")
+        if text not in seen:
+            seen.add(text)
+            items.append(text)
+    return items
+
+
+def normalize_studio_inputs(value: Any) -> dict[str, Any]:
+    allowed = {
+        "channelProfile",
+        "videoBrief",
+        "competitorUrls",
+        "thumbnailRefs",
+        "thumbnailAuthorized",
+        "imageReference",
+        "imageReferenceAuthorized",
+        "channelProfileId",
+        "channelProfileVersion",
+        "channelProfileRevision",
+        "channelResearchId",
+        "channelResearchVersion",
+        "channelResearchRevision",
+        "channelResearchText",
+        "runtimeTarget",
+    }
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise NarrationError("studio inputs must be an object")
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise NarrationError(f"unsupported studio input: {unknown[0]}")
+    inputs: dict[str, Any] = {
+        "channelProfile": "",
+        "videoBrief": "",
+        "competitorUrls": [],
+        "thumbnailRefs": [],
+        "thumbnailAuthorized": False,
+        "imageReference": "",
+        "imageReferenceAuthorized": False,
+        "channelProfileId": "",
+        "channelProfileVersion": 0,
+        "channelProfileRevision": "",
+        "channelResearchId": "",
+        "channelResearchVersion": 0,
+        "channelResearchRevision": "",
+        "channelResearchText": "",
+        "runtimeTarget": "",
+    }
+    profile = value.get("channelProfile")
+    if profile is not None:
+        inputs["channelProfile"] = (
+            ""
+            if profile == ""
+            else _normalize_studio_text(
+                profile, "the channel profile", STUDIO_MAX_PROFILE_CHARS
+            )
+        )
+    brief = value.get("videoBrief")
+    if brief is not None:
+        inputs["videoBrief"] = (
+            ""
+            if brief == ""
+            else _normalize_studio_text(
+                brief, "the video brief", STUDIO_MAX_BRIEF_CHARS
+            )
+        )
+    inputs["competitorUrls"] = _normalize_studio_string_list(
+        value.get("competitorUrls"),
+        "competitor URL",
+        STUDIO_MAX_COMPETITORS,
+        STUDIO_MAX_URL_CHARS,
+    )
+    inputs["thumbnailRefs"] = _normalize_studio_string_list(
+        value.get("thumbnailRefs"),
+        "thumbnail reference",
+        STUDIO_MAX_THUMBNAILS,
+        STUDIO_MAX_URL_CHARS,
+    )
+    authorized = value.get("thumbnailAuthorized", False)
+    if not isinstance(authorized, bool):
+        raise NarrationError("thumbnail authorization must be true or false")
+    inputs["thumbnailAuthorized"] = authorized
+    reference = value.get("imageReference")
+    if reference is not None:
+        if not isinstance(reference, str):
+            raise NarrationError("the image reference must be text")
+        inputs["imageReference"] = (
+            ""
+            if not reference.strip()
+            else _normalize_studio_text(
+                reference,
+                "the image reference",
+                STUDIO_MAX_IMAGE_REFERENCE_CHARS,
+                single_line=True,
+            )
+        )
+    image_authorized = value.get("imageReferenceAuthorized", False)
+    if not isinstance(image_authorized, bool):
+        raise NarrationError("image reference authorization must be true or false")
+    inputs["imageReferenceAuthorized"] = image_authorized
+    profile_id = value.get("channelProfileId", "")
+    if profile_id in (None, ""):
+        inputs["channelProfileId"] = ""
+    elif not isinstance(profile_id, str) or not re.fullmatch(
+        r"rec_[A-Za-z0-9]{8,64}", profile_id.strip()
+    ):
+        raise NarrationError("the channel profile id is invalid")
+    else:
+        inputs["channelProfileId"] = profile_id.strip()
+    profile_version = value.get("channelProfileVersion", 0)
+    if (
+        isinstance(profile_version, bool)
+        or not isinstance(profile_version, int)
+        or profile_version < 0
+        or profile_version > STUDIO_MAX_RECORDS
+    ):
+        raise NarrationError("the channel profile version is invalid")
+    inputs["channelProfileVersion"] = profile_version
+    profile_revision = value.get("channelProfileRevision", "")
+    if profile_revision in (None, ""):
+        inputs["channelProfileRevision"] = ""
+    elif not isinstance(profile_revision, str) or not re.fullmatch(
+        r"[0-9a-f]{64}", profile_revision.strip()
+    ):
+        raise NarrationError("the channel profile revision is invalid")
+    else:
+        inputs["channelProfileRevision"] = profile_revision.strip()
+
+    research_id = value.get("channelResearchId", "")
+    if research_id in (None, ""):
+        inputs["channelResearchId"] = ""
+    elif not isinstance(research_id, str) or not re.fullmatch(
+        r"rec_[A-Za-z0-9]{8,64}", research_id.strip()
+    ):
+        raise NarrationError("the channel research id is invalid")
+    else:
+        inputs["channelResearchId"] = research_id.strip()
+    research_version = value.get("channelResearchVersion", 0)
+    if (
+        isinstance(research_version, bool)
+        or not isinstance(research_version, int)
+        or research_version < 0
+        or research_version > STUDIO_MAX_RECORDS
+    ):
+        raise NarrationError("the channel research version is invalid")
+    inputs["channelResearchVersion"] = research_version
+    research_revision = value.get("channelResearchRevision", "")
+    if research_revision in (None, ""):
+        inputs["channelResearchRevision"] = ""
+    elif not isinstance(research_revision, str) or not re.fullmatch(
+        r"[0-9a-f]{64}", research_revision.strip()
+    ):
+        raise NarrationError("the channel research revision is invalid")
+    else:
+        inputs["channelResearchRevision"] = research_revision.strip()
+    research_text = value.get("channelResearchText")
+    if research_text in (None, ""):
+        inputs["channelResearchText"] = ""
+    elif not isinstance(research_text, str):
+        raise NarrationError("the channel research text must be text")
+    else:
+        inputs["channelResearchText"] = _normalize_studio_text(
+            research_text, "the channel research text", STUDIO_MAX_TEXT_CHARS
+        )
+    runtime_target = value.get("runtimeTarget")
+    if runtime_target in (None, ""):
+        inputs["runtimeTarget"] = ""
+    elif not isinstance(runtime_target, str):
+        raise NarrationError("the runtime target must be text")
+    else:
+        inputs["runtimeTarget"] = _normalize_studio_text(
+            runtime_target,
+            "the runtime target",
+            STUDIO_MAX_RUNTIME_CHARS,
+            single_line=True,
+        )
+
+    def check_reference(
+        label: str,
+        record_id: str,
+        version: int,
+        revision: str,
+        content: str,
+        content_label: str,
+        *,
+        content_requires_reference: bool = False,
+    ) -> None:
+        if content_requires_reference and content and not record_id:
+            raise NarrationError(f"{label} requires its id, version, and revision")
+        if not any((record_id, version, revision)):
+            return
+        if not record_id or not version or not revision or not content:
+            raise NarrationError(
+                f"{label} requires its id, version, revision, and content together"
+            )
+        expected = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if revision != expected:
+            raise NarrationError(
+                f"{content_label} does not match its pinned revision; load the pinned version or pin the edited profile again"
+            )
+
+    check_reference(
+        "the pinned channel profile",
+        inputs["channelProfileId"],
+        inputs["channelProfileVersion"],
+        inputs["channelProfileRevision"],
+        inputs["channelProfile"],
+        "the channel profile text",
+    )
+    check_reference(
+        "the pinned competitor research",
+        inputs["channelResearchId"],
+        inputs["channelResearchVersion"],
+        inputs["channelResearchRevision"],
+        inputs["channelResearchText"],
+        "the competitor research text",
+        content_requires_reference=True,
+    )
+    return inputs
+
+
+def normalize_studio_sentences(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        raise NarrationError("approved sentences must be a list")
+    if not value:
+        raise NarrationError("add at least one approved sentence")
+    if len(value) > NARRATION_MAX_LINES:
+        raise NarrationError(f"a script may contain at most {NARRATION_MAX_LINES} sentences")
+    lines: list[dict[str, str]] = []
+    seen: set[str] = set()
+    total = 0
+    for item in value:
+        if not isinstance(item, dict):
+            raise NarrationError("each approved sentence must be an object")
+        if set(item) != {"id", "text"}:
+            raise NarrationError("each approved sentence must contain only id and text")
+        line_id = _safe_narration_line_id(item.get("id"))
+        if line_id in seen:
+            raise NarrationError(f"duplicate sentence id: {line_id}")
+        text = _normalize_narration_text(item.get("text"))
+        if _studio_has_secret(text):
+            raise NarrationError("approved sentence text must not contain secrets")
+        total += len(text)
+        if total > NARRATION_MAX_TOTAL_CHARS:
+            raise NarrationError("the approved script is too long")
+        lines.append({"id": line_id, "text": text})
+        seen.add(line_id)
+    return lines
+
+
+def normalize_studio_export_approval(value: Any, count: int) -> None:
+    if not isinstance(value, dict):
+        raise NarrationError("explicit script approval is required")
+    if set(value) != {"sentenceCount"}:
+        raise NarrationError("the script approval contains unsupported fields")
+    sentences = value.get("sentenceCount")
+    if isinstance(sentences, bool) or not isinstance(sentences, int):
+        raise NarrationError("explicit script approval is required")
+    if sentences != count:
+        raise NarrationError("the approved sentence count does not match")
+
+
+def public_studio_record(record: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "id": record["id"],
+        "kind": record["kind"],
+        "version": record["version"],
+        "title": record["title"],
+        "createdAt": record["createdAt"],
+        "text": record["text"],
+    }
+    if isinstance(record.get("prompt"), str):
+        payload["prompt"] = record["prompt"]
+    if isinstance(record.get("inputs"), dict):
+        payload["inputs"] = record["inputs"]
+    if isinstance(record.get("revision"), str):
+        payload["revision"] = record["revision"]
+    return payload
 
 
 def public_narration_source(
@@ -1229,6 +1594,8 @@ class ComposerAPI:
         self._process_check = process_check or process_alive
         self._job_lock = threading.Lock()
         self._status_lock = threading.Lock()
+        self._studio_lock = threading.RLock()
+        self._voice_file_lock = threading.RLock()
         self._active_job: _NarrationJob | None = None
 
     @property
@@ -1743,6 +2110,10 @@ class ComposerAPI:
         return source, False, None
 
     def save_narration_source(self, payload: Any) -> dict[str, Any]:
+        with self._voice_file_lock:
+            return self._save_narration_source(payload)
+
+    def _save_narration_source(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise NarrationError("the narration source request must be an object")
         project = payload.get("project")
@@ -1780,6 +2151,421 @@ class ComposerAPI:
         return {
             "project": project_dir.name,
             "source": public_narration_source(source, saved=True, updated_at=updated_at),
+        }
+
+    def _studio_dir(self, project_dir: Path, *, create: bool) -> Path | None:
+        path = project_dir / STUDIO_DIR
+        if not os.path.lexists(path):
+            if not create:
+                return None
+            try:
+                return self._prepare_subdir(project_dir, STUDIO_DIR)
+            except AttachmentError as error:
+                raise NarrationError(error.message, error.status) from None
+        if _is_link(path) or not path.is_dir():
+            raise NarrationError("studio directory is unavailable", 500)
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            raise NarrationError("studio directory is unavailable", 500) from None
+        if _norm(real.parent) != _norm(project_dir):
+            raise NarrationError("studio directory is unavailable", 500)
+        return real
+
+    def _studio_kind_dir(self, project_dir: Path, kind: str, *, create: bool) -> Path | None:
+        if kind not in STUDIO_KINDS:
+            raise NarrationError("studio document kind is invalid")
+        studio = self._studio_dir(project_dir, create=create)
+        if studio is None:
+            return None
+        path = studio / kind
+        if not os.path.lexists(path):
+            if not create:
+                return None
+            try:
+                return self._prepare_subdir(studio, kind)
+            except AttachmentError as error:
+                raise NarrationError(error.message, error.status) from None
+        if _is_link(path) or not path.is_dir():
+            raise NarrationError("studio document directory is unavailable", 500)
+        try:
+            real = path.resolve(strict=True)
+        except OSError:
+            raise NarrationError("studio document directory is unavailable", 500) from None
+        if _norm(real.parent) != _norm(studio):
+            raise NarrationError("studio document directory is unavailable", 500)
+        return real
+
+    def _channel_store_dir(self, *, create: bool) -> Path | None:
+        try:
+            root = self._prepare_root()
+        except AttachmentError as error:
+            raise NarrationError(error.message, error.status) from None
+        studio = root / STUDIO_PROFILE_ROOT
+        if not os.path.lexists(studio):
+            if not create:
+                return None
+            try:
+                studio = self._prepare_subdir(root, STUDIO_PROFILE_ROOT)
+            except AttachmentError as error:
+                raise NarrationError(error.message, error.status) from None
+        elif _is_link(studio) or not studio.is_dir():
+            raise NarrationError("channel profile store is unavailable", 500)
+        try:
+            real_studio = studio.resolve(strict=True)
+        except OSError:
+            raise NarrationError("channel profile store is unavailable", 500) from None
+        if _norm(real_studio.parent) != _norm(root):
+            raise NarrationError("channel profile store is unavailable", 500)
+        channel = studio / STUDIO_PROFILE_STORE
+        if not os.path.lexists(channel):
+            if not create:
+                return None
+            try:
+                channel = self._prepare_subdir(studio, STUDIO_PROFILE_STORE)
+            except AttachmentError as error:
+                raise NarrationError(error.message, error.status) from None
+        elif _is_link(channel) or not channel.is_dir():
+            raise NarrationError("channel profile store is unavailable", 500)
+        try:
+            real_channel = channel.resolve(strict=True)
+        except OSError:
+            raise NarrationError("channel profile store is unavailable", 500) from None
+        if _norm(real_channel.parent) != _norm(studio):
+            raise NarrationError("channel profile store is unavailable", 500)
+        return real_channel
+
+    def _channel_records(self) -> list[dict[str, Any]]:
+        directory = self._channel_store_dir(create=False)
+        if directory is None:
+            return []
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            raise NarrationError("channel profiles are unavailable", 500) from None
+        records: list[dict[str, Any]] = []
+        for entry in entries:
+            try:
+                if entry.name.startswith(".") or not entry.name.endswith(".json"):
+                    continue
+                if _is_link(Path(entry.path)) or not entry.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            record = self._read_studio_record(
+                Path(entry.path),
+                project=STUDIO_PROFILE_OWNER,
+                kind=STUDIO_PROFILE_KIND,
+            )
+            if record is not None:
+                records.append(record)
+        return records
+
+    def _read_studio_record(
+        self, path: Path, *, project: str, kind: str
+    ) -> dict[str, Any] | None:
+        if _is_link(path) or not path.is_file():
+            return None
+        try:
+            if path.stat().st_size > STUDIO_MAX_RECORD_BYTES:
+                return None
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            return None
+        if not isinstance(value, dict):
+            return None
+        version = value.get("version")
+        title = value.get("title")
+        text = value.get("text")
+        if (
+            value.get("project") != project
+            or value.get("kind") != kind
+            or isinstance(version, bool)
+            or not isinstance(version, int)
+            or version <= 0
+            or not isinstance(title, str)
+            or not title.strip()
+            or len(title) > STUDIO_MAX_TITLE_CHARS
+            or not isinstance(text, str)
+            or not text.strip()
+            or len(text) > STUDIO_MAX_TEXT_CHARS
+        ):
+            return None
+        record_id = value.get("id")
+        created_at = value.get("createdAt")
+        if (
+            not isinstance(record_id, str)
+            or not re.fullmatch(r"rec_[A-Za-z0-9]{8,64}", record_id)
+            or not isinstance(created_at, str)
+            or len(created_at) > 64
+        ):
+            return None
+        record: dict[str, Any] = {
+            "id": record_id,
+            "kind": kind,
+            "version": version,
+            "title": title.strip(),
+            "createdAt": created_at,
+            "text": text,
+        }
+        prompt = value.get("prompt")
+        if prompt is not None:
+            if (
+                not isinstance(prompt, str)
+                or not prompt.strip()
+                or len(prompt) > STUDIO_MAX_PROMPT_CHARS
+            ):
+                return None
+            record["prompt"] = prompt
+        inputs = value.get("inputs")
+        if isinstance(inputs, dict):
+            try:
+                record["inputs"] = normalize_studio_inputs(inputs)
+            except NarrationError:
+                return None
+        revision = value.get("revision")
+        expected = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if revision is not None and revision != expected:
+            return None
+        record["revision"] = expected
+        return record
+
+    def _studio_records(self, project_dir: Path, kind: str) -> list[dict[str, Any]]:
+        kind_dir = self._studio_kind_dir(project_dir, kind, create=False)
+        if kind_dir is None:
+            return []
+        try:
+            entries = list(os.scandir(kind_dir))
+        except OSError:
+            raise NarrationError("studio documents are unavailable", 500) from None
+        records: list[dict[str, Any]] = []
+        for entry in entries:
+            try:
+                if entry.name.startswith(".") or not entry.name.endswith(".json"):
+                    continue
+                if _is_link(Path(entry.path)) or not entry.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            record = self._read_studio_record(
+                Path(entry.path), project=project_dir.name, kind=kind
+            )
+            if record is not None:
+                records.append(record)
+        return records
+
+    def list_studio_records(self, project: Any) -> dict[str, Any]:
+        project_dir = self._narration_project_dir(project)
+        all_records: list[dict[str, Any]] = []
+        latest: dict[str, dict[str, Any]] = {}
+        counts: dict[str, int] = {}
+        with self._studio_lock:
+            for kind in STUDIO_KINDS:
+                records = self._studio_records(project_dir, kind)
+                if records:
+                    counts[kind] = len(records)
+                    latest[kind] = public_studio_record(max(records, key=lambda item: item["version"]))
+                    all_records.extend(records)
+        all_records.sort(
+            key=lambda item: (item["createdAt"], item["version"]), reverse=True
+        )
+        return {
+            "project": project_dir.name,
+            "records": [public_studio_record(record) for record in all_records],
+            "latest": latest,
+            "counts": counts,
+        }
+
+    def get_studio_profile(self) -> dict[str, Any]:
+        with self._studio_lock:
+            records = self._channel_records()
+        if not records:
+            return {"profile": None}
+        latest = max(records, key=lambda item: item["version"])
+        return {"profile": public_studio_record(latest)}
+
+    def save_studio_profile(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise NarrationError("the studio profile request must be an object")
+        allowed = {"channelProfile"}
+        unknown = sorted(set(payload) - allowed)
+        if unknown:
+            raise NarrationError(f"unsupported studio profile field: {unknown[0]}")
+        profile = _normalize_studio_text(
+            payload.get("channelProfile"),
+            "the channel profile",
+            STUDIO_MAX_PROFILE_CHARS,
+        )
+        directory = self._channel_store_dir(create=True)
+        if directory is None:
+            raise NarrationError("channel profile store is unavailable", 500)
+        with self._studio_lock:
+            existing = self._channel_records()
+            record_base: dict[str, Any] = {
+                "schema": 1,
+                "project": STUDIO_PROFILE_OWNER,
+                "kind": STUDIO_PROFILE_KIND,
+                "title": STUDIO_KIND_TITLES[STUDIO_PROFILE_KIND],
+                "createdAt": narration_now(),
+                "text": profile,
+                "revision": hashlib.sha256(profile.encode("utf-8")).hexdigest(),
+                "inputs": normalize_studio_inputs({"channelProfile": profile}),
+            }
+            record = self._store_versioned_record(
+                directory, record_base, existing, "a channel profile"
+            )
+        return {"profile": public_studio_record(record)}
+
+    def _store_versioned_record(
+        self,
+        directory: Path,
+        record_base: dict[str, Any],
+        existing: list[dict[str, Any]],
+        label: str,
+    ) -> dict[str, Any]:
+        if len(existing) >= STUDIO_MAX_RECORDS:
+            raise NarrationError(
+                f"{label} may have at most {STUDIO_MAX_RECORDS} versions",
+                409,
+            )
+        version = max((record["version"] for record in existing), default=0) + 1
+        for _ in range(8):
+            record = dict(record_base)
+            record["id"] = f"rec_{secrets.token_hex(10)}"
+            record["version"] = version
+            serialized = (
+                json.dumps(record, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+            )
+            encoded = serialized.encode("utf-8")
+            if len(encoded) > STUDIO_MAX_RECORD_BYTES:
+                raise NarrationError(f"{label} is too large", 413)
+            path = directory / f"v{version:04d}-{record['id']}.json"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                descriptor = os.open(path, flags, 0o600)
+            except FileExistsError:
+                version += 1
+                continue
+            except OSError:
+                raise NarrationError(f"could not store {label}", 500) from None
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+                    stream.write(serialized)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            except OSError:
+                _unlink(path)
+                raise NarrationError(f"could not store {label}", 500) from None
+            return record
+        raise NarrationError(f"could not choose a {label} version", 500)
+
+    def save_studio_record(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise NarrationError("the studio record request must be an object")
+        allowed = {"project", "kind", "title", "text", "prompt", "inputs"}
+        unknown = sorted(set(payload) - allowed)
+        if unknown:
+            raise NarrationError(f"unsupported studio record field: {unknown[0]}")
+        kind = payload.get("kind")
+        if not isinstance(kind, str) or kind not in STUDIO_KINDS:
+            raise NarrationError("studio document kind is invalid")
+        text = _normalize_studio_text(
+            payload.get("text"), "the studio document", STUDIO_MAX_TEXT_CHARS
+        )
+        prompt_value = payload.get("prompt")
+        prompt = None
+        if prompt_value not in (None, ""):
+            prompt = _normalize_studio_text(
+                prompt_value, "the studio handoff prompt", STUDIO_MAX_PROMPT_CHARS
+            )
+        title_value = payload.get("title")
+        title = (
+            STUDIO_KIND_TITLES[kind]
+            if title_value is None
+            else _normalize_studio_text(
+                title_value, "the studio document title", STUDIO_MAX_TITLE_CHARS, single_line=True
+            )
+        )
+        inputs = (
+            normalize_studio_inputs(payload.get("inputs"))
+            if "inputs" in payload
+            else None
+        )
+        project_dir = self._narration_project_dir(payload.get("project"))
+        kind_dir = self._studio_kind_dir(project_dir, kind, create=True)
+        if kind_dir is None:
+            raise NarrationError("studio document directory is unavailable", 500)
+        with self._studio_lock:
+            existing = self._studio_records(project_dir, kind)
+            record_base: dict[str, Any] = {
+                "schema": 1,
+                "project": project_dir.name,
+                "kind": kind,
+                "title": title,
+                "createdAt": narration_now(),
+                "text": text,
+                "revision": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            }
+            if prompt is not None:
+                record_base["prompt"] = prompt
+            if inputs is not None:
+                record_base["inputs"] = inputs
+            record = self._store_versioned_record(
+                kind_dir, record_base, existing, "a studio document"
+            )
+            return {
+                "project": project_dir.name,
+                "record": public_studio_record(record),
+            }
+
+    def export_approved_script(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise NarrationError("the script export request must be an object")
+        allowed = {"project", "approved", "sentences", "approval"}
+        unknown = sorted(set(payload) - allowed)
+        if unknown:
+            raise NarrationError(f"unsupported script export field: {unknown[0]}")
+        if payload.get("approved") is not True:
+            raise NarrationError("explicit script approval is required")
+        sentences = normalize_studio_sentences(payload.get("sentences"))
+        normalize_studio_export_approval(payload.get("approval"), len(sentences))
+        project_dir = self._narration_project_dir(payload.get("project"))
+        with self._voice_file_lock:
+            if self._narration_job_is_active():
+                raise NarrationError("stop the running narration job before replacing its source", 409)
+            try:
+                source = narration_source.build_source_from_lines(sentences)
+            except narration_source.SourceError as error:
+                raise NarrationError(str(error)) from None
+            voice_dir = self._narration_subdir(project_dir, NARRATION_VOICE_DIR)
+            source_path = voice_dir / NARRATION_SOURCE_NAME
+            lines_path = voice_dir / NARRATION_LINES_NAME
+            for path, label in (
+                (source_path, "narration source"),
+                (lines_path, "narration lines"),
+            ):
+                if os.path.lexists(path) and (_is_link(path) or not path.is_file()):
+                    raise NarrationError(f"{label} are unavailable", 500)
+            record = dict(source)
+            record["updatedAt"] = narration_now()
+            try:
+                _write_json_atomic(source_path, record)
+                _write_json_atomic(lines_path, source["lines"])
+            except OSError:
+                raise NarrationError("could not export the approved narration source", 500) from None
+        digest = hashlib.sha256(
+            json.dumps(source["lines"], ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        return {
+            "project": project_dir.name,
+            "exported": True,
+            "count": len(sentences),
+            "sourceFile": f"{NARRATION_VOICE_DIR}/{NARRATION_SOURCE_NAME}",
+            "linesFile": f"{NARRATION_VOICE_DIR}/{NARRATION_LINES_NAME}",
+            "revision": source["revision"],
+            "sha256": digest,
         }
 
     def _read_narration_lines(self, project_dir: Path) -> tuple[list[dict[str, Any]], str | None]:
@@ -2259,6 +3045,13 @@ class ComposerAPI:
         self._write_status(project_dir, state)
         return state
 
+    def _narration_job_is_active(self) -> bool:
+        active = self._active_job
+        if active is not None and active.status in {"queued", "running"}:
+            if active.thread is None or active.thread.is_alive():
+                return True
+        return self._has_live_narration_job()
+
     def _has_live_narration_job(self) -> bool:
         try:
             root = self._prepare_root()
@@ -2358,7 +3151,8 @@ class ComposerAPI:
         project = payload.get("project")
         project_dir = self._narration_project_dir(project)
         slug = project_dir.name
-        source, saved, _ = self._project_source(project_dir)
+        with self._voice_file_lock:
+            source, saved, _ = self._project_source(project_dir)
         if source is None or not saved:
             raise NarrationError(
                 "save the English narration source before recording", 409
@@ -2422,35 +3216,46 @@ class ComposerAPI:
                     raise NarrationError("another narration job is already running", 409)
             if self._has_live_narration_job():
                 raise NarrationError("another narration job is already running", 409)
-            voice_dir = self._narration_subdir(project_dir, NARRATION_VOICE_DIR)
-            out_dir = self._narration_subdir(voice_dir, NARRATION_OUT_DIR)
-            lines_path = self._write_narration_lines(voice_dir, source["lines"])
-            stop_file = out_dir / NARRATION_STOP_NAME
-            _unlink(stop_file)
-            command = self._narration_command(
-                lines_path,
-                out_dir,
-                voice,
-                no_asr,
-                only_ids=only_ids,
-                retry_ids=retry_ids,
-                stop_file=stop_file,
-            )
-            job = _NarrationJob(
-                job_id=secrets.token_hex(8),
-                project=slug,
-                voice=voice,
-                sentence_count=len(selected_lines),
-                total_lines=len(source["lines"]),
-                no_asr=no_asr,
-                out_dir=out_dir,
-                source_revision=source["revision"],
-                only_ids=only_ids,
-                retry_ids=retry_ids,
-                stop_file=stop_file,
-            )
-            job.status = "running"
-            self._persist_job(job)
+            with self._voice_file_lock:
+                current_source, current_saved, _ = self._project_source(project_dir)
+                if (
+                    current_source is None
+                    or not current_saved
+                    or current_source["revision"] != source["revision"]
+                ):
+                    raise NarrationError(
+                        "the saved narration source changed; save it again before recording", 409
+                    )
+                voice_dir = self._narration_subdir(project_dir, NARRATION_VOICE_DIR)
+                out_dir = self._narration_subdir(voice_dir, NARRATION_OUT_DIR)
+                lines_path = self._write_narration_lines(voice_dir, source["lines"])
+                stop_file = out_dir / NARRATION_STOP_NAME
+                _unlink(stop_file)
+                command = self._narration_command(
+                    lines_path,
+                    out_dir,
+                    voice,
+                    no_asr,
+                    only_ids=only_ids,
+                    retry_ids=retry_ids,
+                    stop_file=stop_file,
+                )
+                job = _NarrationJob(
+                    job_id=secrets.token_hex(8),
+                    project=slug,
+                    voice=voice,
+                    sentence_count=len(selected_lines),
+                    total_lines=len(source["lines"]),
+                    no_asr=no_asr,
+                    out_dir=out_dir,
+                    source_revision=source["revision"],
+                    only_ids=only_ids,
+                    retry_ids=retry_ids,
+                    stop_file=stop_file,
+                )
+                job.status = "running"
+                self._persist_job(job)
+                self._active_job = job
             child_env = os.environ.copy()
             child_env["PYTHONUNBUFFERED"] = "1"
             child_env["PYTHONIOENCODING"] = "utf-8"
@@ -2477,7 +3282,6 @@ class ComposerAPI:
             pid = getattr(job.process, "pid", None)
             if isinstance(pid, int) and not isinstance(pid, bool):
                 job.pid = pid
-            self._active_job = job
             job.thread = threading.Thread(
                 target=self._watch_narration,
                 args=(job,),

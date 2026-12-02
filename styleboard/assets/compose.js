@@ -959,8 +959,12 @@ function init() {
   const discardDialog = byId('discard-dialog');
   const discardCancel = byId('discard-cancel');
   const discardConfirm = byId('discard-confirm');
-  const narrationPanel = byId('narration-panel');
+  const narrationUtility = byId('narration-utility');
+  const narrationRecording = byId('narration-recording');
   const narrationService = byId('narration-service');
+  const narrationUtilityMeta = byId('narration-utility-meta');
+  const narrationUtilityState = byId('narration-utility-state');
+  const narrationCompareStatus = byId('narration-compare-status');
   const narrationProject = byId('narration-project');
   const narrationVoice = byId('narration-voice');
   const narrationSource = byId('narration-source');
@@ -1086,6 +1090,62 @@ function init() {
       }
     }
   };
+
+  const WORKSPACE_KEY = 'lemo-opuscar.composer.workspace.v1';
+  const workspaceTablist = byId('workspace-tablist');
+  const workspaceTabs = workspaceTablist
+    ? Array.from(workspaceTablist.querySelectorAll('[role="tab"]'))
+    : [];
+
+  const readWorkspaceTab = () => {
+    const fallback = workspaceTabs.length ? workspaceTabs[0].id : '';
+    try {
+      const saved = storage ? storage.getItem(WORKSPACE_KEY) : '';
+      return workspaceTabs.some(tab => tab.id === saved) ? saved : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  };
+
+  const activateWorkspace = (id, options = {}) => {
+    if (!workspaceTabs.length) return;
+    const selected = workspaceTabs.find(tab => tab.id === id) || workspaceTabs[0];
+    for (const tab of workspaceTabs) {
+      const isSelected = tab === selected;
+      tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      tab.tabIndex = isSelected ? 0 : -1;
+      const panel = byId(tab.getAttribute('aria-controls'));
+      if (panel) panel.hidden = !isSelected;
+    }
+    if (options.focus) selected.focus();
+    if (options.persist !== false && storage) {
+      try {
+        storage.setItem(WORKSPACE_KEY, selected.id);
+      } catch (e) {}
+    }
+    if (selected.id === 'tab-narration-tab') loadTranslationCatalog();
+  };
+
+  if (workspaceTablist) {
+    workspaceTablist.addEventListener('click', event => {
+      const tab = event.target && event.target.closest ? event.target.closest('[role="tab"]') : null;
+      if (tab) activateWorkspace(tab.id);
+    });
+    workspaceTablist.addEventListener('keydown', event => {
+      const tab = event.target && event.target.closest ? event.target.closest('[role="tab"]') : null;
+      if (!tab) return;
+      const index = workspaceTabs.indexOf(tab);
+      if (index < 0) return;
+      let next = -1;
+      if (event.key === 'ArrowRight') next = (index + 1) % workspaceTabs.length;
+      else if (event.key === 'ArrowLeft') next = (index - 1 + workspaceTabs.length) % workspaceTabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = workspaceTabs.length - 1;
+      if (next < 0) return;
+      event.preventDefault();
+      activateWorkspace(workspaceTabs[next].id, { focus: true });
+    });
+  }
 
   const setHint = text => {
     if (hint) hint.textContent = text;
@@ -1536,6 +1596,32 @@ function init() {
       statusText = `Ready with ${translationModelLabel(translation.model)}. Translation stays in this browser session.`;
     }
     setTranslationStatus(statusText, kind);
+    if (narrationUtilityState) {
+      let utilityText = 'Checking A6…';
+      let utilityKind = '';
+      if (!translation.loading && !translation.checked) {
+        utilityText = 'Checking A6…';
+      } else if (translation.loading) {
+        utilityText = 'Checking A6…';
+      } else if (!translation.available) {
+        utilityText = 'A6 unavailable';
+        utilityKind = 'error';
+      } else if (translation.busy) {
+        utilityText = 'Translating…';
+        utilityKind = 'dirty';
+      } else if (translation.stale) {
+        utilityText = 'Translation stale';
+        utilityKind = 'dirty';
+      } else if (translation.output) {
+        utilityText = 'Translated';
+        utilityKind = 'ready';
+      } else {
+        utilityText = 'A6 ready';
+      }
+      narrationUtilityState.textContent = utilityText;
+      if (utilityKind) narrationUtilityState.dataset.state = utilityKind;
+      else delete narrationUtilityState.dataset.state;
+    }
     renderTranslationOutput();
   };
 
@@ -1719,6 +1805,14 @@ function init() {
       ? `${count} ${count === 1 ? 'line' : 'lines'} · ${words} ${words === 1 ? 'word' : 'words'} · ~${formatNarrationClock(narrationEstimateSeconds(words))}`
       : loadingProject ? 'Loading lines…' : 'No saved lines yet';
     if (narrationToolbarCount) narrationToolbarCount.textContent = lineSummary;
+    if (narrationUtilityMeta) {
+      narrationUtilityMeta.textContent = `${project || 'No project selected'} · ${narrationVoiceLabel(voice)}`;
+    }
+    if (narrationCompareStatus) {
+      narrationCompareStatus.textContent = count
+        ? `${count} ${count === 1 ? 'line' : 'lines'} · ~${formatNarrationClock(narrationEstimateSeconds(words))}`
+        : lineSummary;
+    }
     if (narrationSegmentsSummary) {
       narrationSegmentsSummary.textContent = `${lineSummary}${dirty ? ' · source changed' : ''}`;
     }
@@ -1837,6 +1931,9 @@ function init() {
       narrationStatus.dataset.state = kind;
     }
     if (narrationJobBox) narrationJobBox.hidden = !status || status === 'idle';
+    if (narrationRecording && ['queued', 'running', 'orphaned', 'failed'].includes(status)) {
+      narrationRecording.open = true;
+    }
     if (narrationProgress) {
       const visible = ['queued', 'running', 'completed', 'failed', 'stopped', 'interrupted', 'orphaned'].includes(status);
       narrationProgress.hidden = !visible || total <= 0;
@@ -2969,6 +3066,7 @@ function init() {
   };
 
   const startNewBrief = () => {
+    activateWorkspace('tab-brief-tab');
     const plan = newBriefPlan(state.hasSavedSettings ? state.savedSettings : null);
     if (topic) topic.value = plan.topic;
     if (instructions) instructions.value = plan.instructions;
@@ -3184,9 +3282,9 @@ function init() {
   if (narrationTranslateRefresh) {
     narrationTranslateRefresh.addEventListener('click', () => loadTranslationCatalog(true));
   }
-  if (narrationPanel) {
-    narrationPanel.addEventListener('toggle', () => {
-      if (narrationPanel.open) loadTranslationCatalog();
+  if (narrationUtility) {
+    narrationUtility.addEventListener('toggle', () => {
+      if (narrationUtility.open) loadTranslationCatalog();
     });
   }
   if (narrationSubmit) narrationSubmit.addEventListener('click', submitNarration);
@@ -3260,7 +3358,12 @@ function init() {
     });
   }
 
-  if (newBrief) newBrief.addEventListener('click', wantsNewBrief);
+  if (newBrief) {
+    newBrief.addEventListener('click', () => {
+      activateWorkspace('tab-brief-tab');
+      wantsNewBrief();
+    });
+  }
   if (discardCancel) discardCancel.addEventListener('click', () => { if (discardDialog) discardDialog.close(); });
   if (discardConfirm) {
     discardConfirm.addEventListener('click', () => {
@@ -3281,15 +3384,14 @@ function init() {
   document.addEventListener('click', event => {
     const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
     if (settings && settings.open && !settings.contains(event.target) && !path.includes(settings)) settings.open = false;
-    if (narrationPanel && narrationPanel.open && !narrationPanel.contains(event.target) && !path.includes(narrationPanel)) narrationPanel.open = false;
   });
 
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (discardDialog && discardDialog.open) return;
-    if (narrationPanel && narrationPanel.open) {
-      narrationPanel.open = false;
-      const summary = narrationPanel.querySelector('summary');
+    if (narrationUtility && narrationUtility.open) {
+      narrationUtility.open = false;
+      const summary = narrationUtility.querySelector('summary');
       if (summary) summary.focus();
       return;
     }
@@ -3305,6 +3407,7 @@ function init() {
   renderAttachments();
   if (stage && transcript && transcript.hidden) stage.scrollTop = 0;
   refresh();
+  activateWorkspace(readWorkspaceTab(), { persist: false });
   renderNarrationVoices([]);
   loadCatalog();
   loadNarrationProjects();

@@ -390,6 +390,49 @@ def build_narration_source(
     }
 
 
+def build_source_from_lines(value: Any) -> dict[str, Any]:
+    """Build a canonical source from approved complete-sentence objects."""
+    if not isinstance(value, list) or not value:
+        raise SourceError("approved narration must be a non-empty list of id and text lines")
+    lines: list[dict[str, str]] = []
+    seen: set[str] = set()
+    total = 0
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"id", "text"}:
+            raise SourceError("approved narration lines may contain only id and text")
+        line_id = str(item.get("id") or "").strip()
+        line_text = item.get("text")
+        if not isinstance(line_text, str):
+            raise SourceError("approved narration has an empty line")
+        if not LINE_ID_RE.fullmatch(line_id) or line_id in seen:
+            raise SourceError("approved narration has an invalid line id")
+        line_text = re.sub(r"\s+", " ", line_text).strip()
+        if not line_text:
+            raise SourceError("approved narration has an empty line")
+        if len(line_text) > MAX_TEXT_CHARS:
+            raise SourceError("approved narration has an overlong line")
+        total += len(line_text)
+        if total > MAX_TOTAL_CHARS:
+            raise SourceError("approved narration is too long")
+        lines.append({"id": line_id, "text": line_text})
+        seen.add(line_id)
+    text = " ".join(line["text"] for line in lines)
+    if len(text) > MAX_TOTAL_CHARS:
+        raise SourceError("approved narration is too long")
+    try:
+        return canonical_source(
+            {
+                "schema": SCHEMA_VERSION,
+                "segmentation": SEGMENTATION_VERSION,
+                "language": "en",
+                "text": text,
+                "lines": lines,
+            }
+        )
+    except SourceError as error:
+        raise SourceError(str(error)) from None
+
+
 def canonical_source(source: dict[str, Any]) -> dict[str, Any]:
     """Validate and normalize a saved source record before it is trusted."""
     if not isinstance(source, dict):

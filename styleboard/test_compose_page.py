@@ -197,7 +197,6 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('Sinhala translation runs through the local launcher', self.html)
         self.assertIn('view-only', self.html)
         self.assertIn('never receives the A6 token', self.html)
-        self.assertIn('never receives the AI33 or A6 token', self.html)
         self.assertEqual(self.html.count('<h1'), 1)
 
     def test_local_narration_panel_has_explicit_paid_confirmation(self):
@@ -205,9 +204,9 @@ class ComposePageTest(unittest.TestCase):
             'id="narration-panel"',
             'id="narration-project"',
             'id="narration-voice"',
-            'class="cp-narration-setup"',
-            'class="cp-narration-setup-main"',
-            'class="cp-narration-controls"',
+            'class="cp-narration-utility"',
+            'class="cp-narration-utility-body"',
+            'class="cp-narration-record"',
             '>Recording<',
             'id="narration-source"',
             'id="narration-save"',
@@ -249,7 +248,8 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('I approve', self.html)
         self.assertIn('paid AI33 line <span id="narration-paid-noun">requests</span> with', self.html)
         self.assertIn('Stop finishes the current line', self.html)
-        self.assertIn('This page never receives the AI33 or A6 token', self.html)
+        self.assertIn('this page never receives the AI33 token', self.html)
+        self.assertIn('the page never receives the A6 token', self.html)
         self.assertIn('Skip the local Whisper transcript and word timing', self.html)
         self.assertIn('--no-asr', self.html)
         self.assertIn('id="narration-confirm" type="checkbox"', self.html)
@@ -285,17 +285,21 @@ class ComposePageTest(unittest.TestCase):
             self.html.index('id="narration-translation-lines"'),
             self.html.index('id="narration-translation-text"'),
         )
-        self.assertIn('.cp-take-grid { display: grid; grid-template-columns: repeat(2', self.html)
-        self.assertIn('.cp-take-heard { grid-column: 1 / -1;', self.html)
-        self.assertIn('.cp-take-sinhala', self.html)
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        self.assertIn('.cp-take-grid {', css)
+        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr));', css)
+        self.assertIn('.cp-take-heard {', css)
+        self.assertIn('grid-column: 1 / -1;', css)
+        self.assertIn('.cp-take-sinhala', css)
+        self.assertIn('.cp-narration-translation-line', css)
+        self.assertIn('counter(cp-line, decimal-leading-zero)', css)
 
-    def test_sentence_lines_toolbar_holds_the_translation_controls(self):
-        start = self.html.index('<div class="cp-narration-toolbar"')
-        end = self.html.index('<p class="cp-help cp-narration-toolbar-help">', start)
-        toolbar = self.html[start:end]
+    def test_translation_controls_live_in_a_compact_utility_panel(self):
+        start = self.html.index('<details class="cp-narration-utility"')
+        end = self.html.index('</details>', start)
+        utility = self.html[start:end]
         for needle in (
-            '>Sentence lines<',
-            'id="narration-toolbar-count"',
             'id="narration-project"',
             'id="narration-refresh"',
             'id="narration-voice"',
@@ -303,10 +307,156 @@ class ComposePageTest(unittest.TestCase):
             'id="narration-translate-language"',
             'id="narration-translate"',
             'id="narration-translate-refresh"',
+            'id="narration-translate-status"',
         ):
-            self.assertIn(needle, toolbar)
+            self.assertIn(needle, utility)
+        self.assertIn('Project and translation', utility)
         self.assertLess(self.html.index('id="narration-audio-bar"'), self.html.index('class="cp-narration-source-pair"'))
-        self.assertLess(self.html.index('class="cp-narration-source-pair"'), self.html.index('class="cp-narration-controls"'))
+        self.assertLess(self.html.index('class="cp-narration-source-pair"'), self.html.index('id="narration-review"'))
+        self.assertLess(self.html.index('id="narration-review"'), self.html.index('class="cp-narration-record"'))
+
+    def test_workspace_uses_one_tablist_and_restores_the_selected_workspace(self):
+        start = self.html.index('<div class="cp-tablist"')
+        end = self.html.index('</div>', start)
+        tablist = self.html[start:end]
+        self.assertIn('role="tablist"', tablist)
+        self.assertEqual(tablist.count('role="tab"'), 3)
+        for tab_id, panel_id, label in (
+            ('tab-brief-tab', 'tab-brief', 'New brief'),
+            ('tab-narration-tab', 'tab-narration', 'Local narration'),
+            ('tab-studio-tab', 'tab-studio', 'Document Studio'),
+        ):
+            self.assertIn('id="%s"' % tab_id, tablist)
+            self.assertIn('aria-controls="%s"' % panel_id, tablist)
+            self.assertIn('>%s</button>' % label, tablist)
+        self.assertIn('id="tab-brief" role="tabpanel" aria-labelledby="tab-brief-tab" tabindex="0"', self.html)
+        self.assertIn('id="tab-narration" role="tabpanel" aria-labelledby="tab-narration-tab" tabindex="0" hidden', self.html)
+        self.assertIn('id="tab-studio" role="tabpanel" aria-labelledby="tab-studio-tab" tabindex="0" hidden', self.html)
+        self.assertNotIn('<details class="cp-narration"', self.html)
+        self.assertNotIn('<details class="cp-studio"', self.html)
+        with open(os.path.join(HERE, 'assets', 'compose.js'), encoding='utf-8') as handle:
+            script = handle.read()
+        self.assertIn('workspace-tablist', script)
+        self.assertIn("'ArrowRight'", script)
+        self.assertIn("'ArrowLeft'", script)
+        self.assertIn("'Home'", script)
+        self.assertIn("'End'", script)
+        self.assertIn('lemo-opuscar.composer.workspace.v1', script)
+        self.assertIn('activateWorkspace(readWorkspaceTab()', script)
+
+    def test_document_studio_keeps_its_workspace_dom_inside_its_tab(self):
+        start = self.html.index('id="tab-studio"')
+        panel = self.html[start:self.html.index('</main>', start)]
+        for needle in (
+            'id="studio-panel"',
+            'id="studio-project"',
+            'id="studio-refresh-projects"',
+            'id="studio-channel"',
+            'id="studio-profile-status"',
+            'id="studio-pin-profile"',
+            'id="studio-load-profile"',
+            'id="studio-brief"',
+            'id="studio-runtime"',
+            'id="studio-channel-research"',
+            'id="studio-pin-research"',
+            'id="studio-research-status"',
+            'id="studio-competitors"',
+            'id="studio-thumbnails"',
+            'id="studio-thumbnail-authorized"',
+            'id="studio-image-authorized"',
+            'id="studio-image-reference"',
+            'id="studio-image-reference-options"',
+            'id="studio-generate-channel"',
+            'id="studio-generate-script"',
+            'id="studio-generate-metadata"',
+            'id="studio-handoff"',
+            'id="studio-copy"',
+            'id="studio-save"',
+            'id="studio-result"',
+            'id="studio-result-status"',
+            'id="studio-records"',
+            'id="studio-refresh-records"',
+            'id="studio-evidence"',
+            'id="studio-save-evidence"',
+            'id="studio-evidence-status"',
+            'id="studio-import"',
+            'id="studio-import-preview"',
+            'id="studio-parse"',
+            'id="studio-approve"',
+            'id="studio-export"',
+            'id="studio-status"',
+        ):
+            self.assertIn(needle, panel)
+        self.assertIn('Document Studio', panel)
+        self.assertIn('Copy handoff', panel)
+        self.assertIn('Save result version', panel)
+        self.assertIn('Returned agent output', panel)
+        self.assertIn('Evidence appendix', panel)
+        self.assertIn('Refresh records', panel)
+        self.assertIn('Parse script', panel)
+        self.assertIn('Pin channel profile', panel)
+        self.assertIn('Load pinned profile', panel)
+        self.assertIn('I approve this script as the spoken narration', panel)
+        self.assertIn('Export approved script to narration source', panel)
+        self.assertIn('../assets/studio.css', self.html)
+        self.assertIn('../assets/studio.js', self.html)
+        self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', 'studio.css')))
+        self.assertTrue(os.path.isfile(os.path.join(HERE, 'assets', 'studio.js')))
+
+    def test_studio_fields_publish_the_backend_maxlength_limits(self):
+        for element_id, limit in (
+            ('studio-channel', 8000),
+            ('studio-brief', 8000),
+            ('studio-runtime', 200),
+            ('studio-result', 200000),
+            ('studio-evidence', 200000),
+        ):
+            tag = re.search(r'<(?:textarea|input)\b[^>]*\bid="%s"[^>]*>' % element_id, self.html)
+            self.assertIsNotNone(tag, element_id)
+            self.assertIn('maxlength="%d"' % limit, tag.group(0), element_id)
+        narration = re.search(r'<textarea id="narration-source"[^>]*>', self.html).group(0)
+        self.assertIn('maxlength="200000"', narration)
+
+    def test_studio_status_helpers_and_badge_publish_data_state(self):
+        with open(os.path.join(HERE, 'assets', 'studio.js'), encoding='utf-8') as handle:
+            script = handle.read()
+        self.assertRegex(script, r"const setBadge = \(text, kind = 'idle'\) =>")
+        for node in ('status', 'importStatus', 'recordsStatus', 'resultStatus',
+                     'evidenceStatus', 'researchStatus', 'profileStatus', 'badge'):
+            self.assertIn('%s.dataset.state = kind;' % node, script)
+        with open(os.path.join(HERE, 'assets', 'studio.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        for selector in (
+            '.cp-studio .cp-help[data-state="ok"]',
+            '.cp-studio .cp-help[data-state="error"]',
+            '.cp-studio .cp-help[data-state="working"]',
+            '.cp-studio-badge[data-state="ok"]',
+            '.cp-studio-badge[data-state="error"]',
+            '.cp-studio-badge[data-state="working"]',
+            '#studio-panel .cp-mini:disabled',
+            '#studio-panel .cp-save:disabled',
+        ):
+            self.assertIn(selector, css)
+        self.assertEqual(css.count('#studio-result,\n  #studio-evidence { font-size: 1rem; }'), 2)
+
+    def test_comparison_is_the_primary_surface_and_controls_are_secondary(self):
+        compare = self.html[self.html.index('class="cp-narration-compare"'):self.html.index('class="cp-narration-record"')]
+        self.assertIn('id="narration-source"', compare)
+        self.assertIn('id="narration-translation-lines"', compare)
+        self.assertIn('id="narration-audio-bar"', compare)
+        self.assertIn('id="narration-review"', compare)
+        self.assertLess(compare.index('id="narration-audio-bar"'), compare.index('class="cp-narration-source-pair"'))
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        self.assertIn('.cp-narration-compare {', css)
+        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr));', css)
+        self.assertIn('.cp-narration-source-pair {', css)
+        self.assertIn('grid-template-columns: minmax(0, 1fr);', css)
+        self.assertIn('width: min(100% - 32px, 1440px);', css)
+        self.assertIn('.cp-narration-utility {', css)
+        self.assertIn('.cp-narration-record {', css)
+        self.assertIn('.cp-tablist {', css)
+        self.assertIn('overflow-x: auto;', css)
 
     def test_no_paid_provider_hosts_or_generation_endpoints(self):
         for needle in ('api.a6api', 'media.a6api', 'api.ai33', 'images/generations', 'text-to-speech'):

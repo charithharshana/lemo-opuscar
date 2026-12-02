@@ -16,211 +16,7 @@ IMAGE_MODELS = (
 )
 DEFAULT_IMAGE_MODEL = 'gpt-image-2.6-flare'
 
-NARRATION_STYLE = '''
-.cp-narration { width: 100%; max-width: 768px; margin: 0 auto 18px; border: 1px solid var(--cp-rule); border-radius: 16px; background: var(--cp-surface); }
-.cp-narration[open] { position: fixed; z-index: 80; top: max(12px, env(safe-area-inset-top)); left: 50%; width: min(1680px, calc(100vw - 24px)); max-width: 1680px; max-height: calc(100dvh - 24px - env(safe-area-inset-bottom)); margin: 0; transform: translateX(-50%); overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 24px 80px rgba(16,16,16,.24); }
-.cp-narration[open] { scrollbar-width: thin; scrollbar-color: var(--cp-rule-2) transparent; }
-.cp-narration[open]::-webkit-scrollbar { width: 10px; }
-.cp-narration[open]::-webkit-scrollbar-thumb { border: 3px solid var(--cp-bg); border-radius: 10px; background: var(--cp-rule-2); }
-.cp-narration-summary { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 13px 18px; font-size: 14px; font-weight: 600; }
-.cp-narration-summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid currentColor; transition: transform 140ms ease; }
-.cp-narration[open] .cp-narration-summary::before { transform: rotate(90deg); }
-.cp-narration-summary .cp-narration-badge { margin-left: auto; }
-.cp-narration[open] .cp-narration-summary { position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--cp-rule); background: var(--cp-surface); }
-.cp-narration-badge { color: var(--cp-muted); font-size: 13px; font-weight: 400; }
-.cp-narration-badge[data-state="ok"] { color: var(--cp-ok); }
-.cp-narration-badge[data-state="error"] { color: var(--cp-bad); }
-.cp-narration-body { padding: 0 18px 18px; }
-.cp-narration-body > .cp-panel-sub { max-width: 100ch; }
-.cp-narration-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.cp-narration-setup-main, .cp-narration-controls { min-width: 0; }
-#narration-panel .cp-help,
-#narration-panel .cp-mini,
-#narration-panel .cp-save,
-#narration-panel .cp-check,
-#narration-panel .cp-label { font-size: 0.75rem; }
-.cp-narration-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 18px; margin: 2px 0 7px; padding: 0 0 11px; border-bottom: 1px solid var(--cp-rule); }
-.cp-narration-toolbar-title { display: flex; flex-direction: column; gap: 1px; min-width: 140px; }
-.cp-narration-toolbar-title .cp-narration-subtitle { margin: 0; }
-.cp-narration-toolbar-count { margin: 0; color: var(--cp-muted); font-size: 0.72rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
-.cp-narration-toolbar-group { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
-.cp-narration-toolbar-translate { margin-left: auto; }
-.cp-narration-toolbar .cp-field { flex: 0 1 auto; gap: 3px; }
-#narration-panel .cp-narration-toolbar .cp-label { color: var(--cp-muted); font-size: 0.7rem; }
-.cp-narration-toolbar .cp-field select { height: 34px; font-size: 0.78rem; }
-.cp-narration-toolbar-project #narration-project { max-width: 230px; }
-.cp-narration-toolbar-project #narration-voice { max-width: 210px; }
-.cp-narration-toolbar-translate #narration-translate-model { max-width: 190px; }
-.cp-narration-toolbar-translate #narration-translate-language { width: 94px; }
-.cp-narration-toolbar-help { margin: -1px 0 5px; }
-.cp-narration-toolbar-help span + span::before { content: " · "; color: var(--cp-faint); }
-.cp-narration-translation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.cp-narration-translation-actions .cp-save,
-.cp-narration-translation-actions .cp-mini { min-height: 34px; }
-.cp-narration-translation-status { min-height: 1.35em; margin: 1px 0 4px; color: var(--cp-muted); font-size: 0.75rem; }
-.cp-narration-translation-status[data-state="error"] { color: var(--cp-bad); }
-.cp-narration-translation-status[data-state="ready"] { color: var(--cp-ok); }
-.cp-narration-translation-status[data-state="dirty"] { color: var(--cp-ink-2); font-weight: 600; }
-.cp-narration-audio-bar { display: grid; gap: 3px; margin: 10px 0 0; padding: 9px 12px 7px; border: 1px solid var(--cp-rule); border-radius: 12px; background: var(--cp-fill-2); }
-.cp-narration-audio { display: block; width: 100%; height: 40px; margin: 0; }
-.cp-narration-audio-label { min-height: 1.35em; margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
-.cp-narration-source-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 12px; }
-.cp-narration-source, .cp-narration-translation { min-width: 0; }
-.cp-narration-lines-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 14px 0 7px; }
-.cp-narration-subtitle { margin: 0; font-size: 14px; }
-.cp-narration-lines-head #narration-save { margin-left: auto; }
-.cp-narration-source textarea { display: block; width: 100%; min-height: 148px; max-height: 320px; padding: 10px 12px; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); color: var(--cp-ink); font-size: 0.86rem; line-height: 1.55; resize: vertical; }
-.cp-narration-source textarea::placeholder { color: var(--cp-faint); opacity: 1; }
-.cp-narration-source textarea:focus-visible { outline: 2px solid var(--cp-ink); outline-offset: 1px; }
-.cp-narration-source textarea:disabled { opacity: 0.64; }
-.cp-narration-source-foot { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; }
-.cp-narration-source-meta { margin: 0; color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-.cp-narration-source-status { margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
-.cp-narration-source-status[data-state="saved"] { color: var(--cp-ok); }
-.cp-narration-source-status[data-state="dirty"] { color: var(--cp-ink-2); font-weight: 600; }
-.cp-narration-source-status[data-state="error"] { color: var(--cp-bad); }
-.cp-narration-translation-output { min-height: 0; max-height: 320px; padding: 12px; overflow: auto; border: 1px solid var(--cp-rule-2); border-radius: 12px; background: var(--cp-fill-2); }
-.cp-narration-translation-output[data-empty="true"] { padding: 15px; border-style: dashed; }
-.cp-narration-translation-output[data-empty="false"] { min-height: 148px; }
-.cp-narration-translation-output[data-stale="true"] { border-style: dashed; }
-.cp-narration-translation-lines { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.cp-narration-translation-lines[hidden] { display: none; }
-.cp-narration-translation-line { padding: 5px 0; border-bottom: 1px solid var(--cp-rule); color: var(--cp-ink); font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); font-size: 0.92rem; line-height: 1.7; overflow-wrap: anywhere; }
-.cp-narration-translation-line:first-child { padding-top: 0; }
-.cp-narration-translation-line:last-child { border-bottom: 0; padding-bottom: 0; }
-.cp-narration-translation-text { margin: 0; color: var(--cp-ink); font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); font-size: 0.92rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.cp-narration-translation-empty { max-width: 34ch; margin: 0; color: var(--cp-muted); font-size: 0.78rem; line-height: 1.55; }
-.cp-narration-segments { margin: 6px 0 0; }
-.cp-narration-segments summary { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; }
-.cp-narration-segments summary::before { content: ""; flex: none; width: 0; height: 0; border-top: 3px solid transparent; border-bottom: 3px solid transparent; border-left: 4px solid currentColor; transition: transform 140ms ease; }
-.cp-narration-segments[open] summary::before { transform: rotate(90deg); }
-.cp-narration-segments summary:hover { color: var(--cp-ink); }
-.cp-narration-lines { display: grid; gap: 0; max-height: 210px; margin: 4px 0 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
-.cp-narration-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; padding: 6px 0; border: 0; border-bottom: 1px solid var(--cp-rule); border-radius: 0; background: transparent; }
-.cp-narration-line:last-child { border-bottom: 0; }
-.cp-narration-line-id { color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; line-height: 1.55; }
-.cp-narration-line-text { margin: 0; color: var(--cp-ink-2); font-size: 0.76rem; line-height: 1.5; overflow-wrap: anywhere; }
-.cp-narration-paid { margin: 12px 0 5px; color: var(--cp-ink-2); font-size: 0.77rem; }
-.cp-narration-confirm { margin: 5px 0 10px; }
-.cp-narration-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 18px; align-items: start; padding: 13px 16px; border: 1px solid var(--cp-rule); border-radius: 14px; background: var(--cp-fill-2); }
-.cp-narration-controls-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
-.cp-narration-controls-head .cp-narration-subtitle { margin: 0; }
-.cp-narration-controls-head #narration-count { margin: 0; }
-.cp-narration-controls-body { display: flex; grid-column: 1 / -1; align-items: flex-start; flex-wrap: wrap; gap: 8px 18px; }
-.cp-narration-controls-body .cp-narration-paid { margin: 0; }
-.cp-narration-controls-body .cp-narration-confirm { flex: 1 1 360px; margin: 0; }
-.cp-narration-controls .cp-narration-actions { grid-column: 2; grid-row: 1; align-self: center; justify-self: end; }
-.cp-narration-recording-help { grid-column: 1 / -1; max-width: 100ch; margin: 0; }
-.cp-narration-controls .cp-warn { grid-column: 1 / -1; }
-.cp-narration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.cp-narration-actions .cp-save { min-height: 34px; }
-.cp-narration-job { grid-column: 1 / -1; margin-top: 0; }
-.cp-narration-progress { width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--cp-fill); accent-color: var(--cp-ink); }
-.cp-narration-progress::-webkit-progress-bar { background: var(--cp-fill); }
-.cp-narration-progress::-webkit-progress-value { background: var(--cp-ink); }
-.cp-narration-progress::-moz-progress-bar { background: var(--cp-ink); }
-.cp-narration-log { max-height: 132px; margin-top: 8px; padding: 2px 0 2px 10px; border: 0; border-left: 2px solid var(--cp-rule-2); border-radius: 0; background: transparent; font-size: 0.75rem; line-height: 1.5; }
-#narration-submit:not(:disabled) { border-color: var(--cp-ink); background: var(--cp-ink); color: var(--cp-bg); }
-#narration-submit:not(:disabled):hover { border-color: #000; background: #000; color: var(--cp-bg); }
-#narration-submit:disabled,
-#narration-save:disabled,
-#narration-stop:disabled,
-#narration-retry:disabled,
-#narration-takes-refresh:disabled,
-#narration-refresh:disabled { opacity: 0.42; cursor: default; }
-#narration-submit:disabled:hover,
-#narration-save:disabled:hover,
-#narration-stop:disabled:hover,
-#narration-retry:disabled:hover { border-color: var(--cp-rule-2); background: var(--cp-bg); color: var(--cp-ink-2); }
-.cp-narration-review { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--cp-rule); }
-.cp-narration-review[hidden] { display: none; }
-.cp-narration-review-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 7px; }
-.cp-narration-review-summary { margin: 0; color: var(--cp-muted); font-size: 0.75rem; }
-.cp-narration-takes { display: grid; gap: 0; max-height: 340px; margin: 7px 0 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
-.cp-take { padding: 8px 10px; border: 0; border-top: 1px solid var(--cp-rule); border-radius: 0; background: transparent; }
-.cp-take:first-child { border-top: 0; padding-top: 0; }
-.cp-take[data-current="1"] { background: var(--cp-fill-2); }
-.cp-take-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
-.cp-take-index { color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-.cp-take-play { min-height: 28px; padding: 0 9px; border: 1px solid var(--cp-rule-2); border-radius: 7px; background: var(--cp-bg); color: var(--cp-ink-2); font-size: 0.75rem; font-weight: 600; }
-.cp-take-play:hover { border-color: var(--cp-ink-2); color: var(--cp-ink); }
-.cp-take-play:disabled { opacity: 0.42; cursor: default; }
-.cp-take-meta { color: var(--cp-muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-.cp-take-badge { padding: 1px 6px; border-radius: 999px; background: var(--cp-fill); color: var(--cp-ink-2); font-size: 0.75rem; font-weight: 600; }
-.cp-take-badge[data-state="ok"] { background: #e9f5ee; color: var(--cp-ok); }
-.cp-take-badge[data-state="warn"] { background: #fff3e6; color: #8a4b00; }
-.cp-take-badge[data-state="error"] { background: #fdecea; color: var(--cp-bad); }
-.cp-take-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin-top: 5px; }
-.cp-take-script, .cp-take-sinhala, .cp-take-heard { margin: 0; color: var(--cp-ink-2); font-size: 0.8125rem; line-height: 1.55; overflow-wrap: anywhere; }
-.cp-take-script { color: var(--cp-ink); }
-.cp-take-script-words, .cp-take-sinhala-text { margin: 0; }
-.cp-take-sinhala { font-family: "Iskoola Pota", "Noto Sans Sinhala", var(--cp-sans); }
-.cp-take-heard { grid-column: 1 / -1; padding-top: 6px; border-top: 1px solid var(--cp-rule); }
-.cp-take-label { display: block; margin-bottom: 1px; color: var(--cp-muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; }
-.cp-word { border-radius: 3px; }
-.cp-word.is-active { background: var(--cp-ink); color: var(--cp-bg); }
-.cp-take-translation-line { border-radius: 3px; }
-.cp-take-translation-line.is-active { background: var(--cp-ink); color: var(--cp-bg); }
-.cp-take-empty { color: var(--cp-muted); font-size: 0.75rem; font-style: italic; }
-@media (min-width: 1000px) {
-  .cp-narration-source-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (min-width: 1200px) {
-  .cp-narration-summary { padding-inline: 28px; }
-  .cp-narration-body { padding: 0 28px 28px; }
-  .cp-narration-review-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; }
-  .cp-narration-review-summary { justify-self: start; }
-  #narration-takes-refresh { justify-self: end; }
-  .cp-narration-audio { height: 44px; }
-  .cp-narration-takes { max-height: 460px; margin-top: 12px; }
-  .cp-take { padding: 10px 12px; }
-  .cp-take:first-child { padding-top: 0; }
-  .cp-take-grid { gap: 0; }
-  .cp-take-script { padding-right: 28px; }
-  .cp-take-sinhala { border-left: 1px solid var(--cp-rule); padding-left: 28px; }
-  .cp-take-heard { margin-top: 8px; padding-top: 8px; }
-  .cp-take-script, .cp-take-sinhala, .cp-take-heard { font-size: 0.875rem; line-height: 1.6; }
-}
-@media (max-width: 1180px) {
-  .cp-narration-toolbar-title { margin-right: 0; }
-  .cp-narration-toolbar-project { flex: 1 1 auto; }
-  .cp-narration-toolbar-translate { flex: 1 1 100%; margin-left: 0; }
-  .cp-narration-toolbar .cp-field { flex: 1 1 150px; }
-  .cp-narration-toolbar-project #narration-project,
-  .cp-narration-toolbar-project #narration-voice,
-  .cp-narration-toolbar-translate #narration-translate-model { max-width: none; }
-  .cp-narration-toolbar-translate #narration-translate-language { width: auto; }
-}
-@media (pointer: coarse) {
-  #narration-panel .cp-mini,
-  #narration-panel .cp-save,
-  #narration-panel .cp-take-play,
-  #narration-panel .cp-field select,
-  #narration-panel .cp-check,
-  #narration-panel .cp-narration-audio { min-height: 40px; }
-  #narration-source { font-size: 1rem; }
-}
-@media (max-width: 639px), (max-height: 720px) and (max-width: 1024px) {
-  .cp-take-grid { grid-template-columns: minmax(0, 1fr); }
-  .cp-take-sinhala { padding-top: 6px; border-top: 1px solid var(--cp-rule); }
-  #narration-source { min-height: 132px; font-size: 1rem; }
-  .cp-narration-actions .cp-save, .cp-take-play, .cp-narration-segments summary { min-height: 40px; }
-  #narration-panel .cp-field select,
-  #narration-panel .cp-check,
-  #narration-panel .cp-narration-audio { min-height: 40px; }
-  .cp-narration-lines, .cp-narration-takes { max-height: none; overflow: visible; }
-  .cp-narration-translation-output { max-height: none; }
-  .cp-narration-controls { grid-template-columns: minmax(0, 1fr); }
-  .cp-narration-controls .cp-narration-actions { grid-column: 1; grid-row: auto; justify-self: start; }
-  .cp-narration-summary { padding-inline: 16px; }
-  .cp-narration-body { padding-inline: 16px; }
-}
-@media (max-width: 639px) {
-  .cp-narration-toolbar .cp-field { flex-basis: 100%; }
-  .cp-narration-translation-actions { width: 100%; }
-  .cp-narration-translation-actions .cp-save, .cp-narration-translation-actions .cp-mini { min-height: 40px; }
-}
-'''
+
 
 
 def groups(styles):
@@ -278,8 +74,8 @@ def render(styles):
 <link rel="preload" href="../fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/compose.css">
+<link rel="stylesheet" href="../assets/studio.css">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<style>{NARRATION_STYLE}</style>
 </head>
 <body>
 <a class="cp-skip" href="#main">Skip to the composer</a>
@@ -289,15 +85,24 @@ def render(styles):
       <span class="cp-brand-name">OPUSCAR</span>
       <span class="cp-brand-sub">Composer</span>
     </a>
+    <div class="cp-tabbar">
+      <div class="cp-tablist" id="workspace-tablist" role="tablist" aria-label="Composer workspace">
+        <button class="cp-tab" id="tab-brief-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-brief" tabindex="0">New brief</button>
+        <button class="cp-tab" id="tab-narration-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-narration" tabindex="-1">Local narration</button>
+        <button class="cp-tab" id="tab-studio-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-studio" tabindex="-1">Document Studio</button>
+      </div>
+    </div>
     <div class="cp-top-actions">
-      <button class="cp-new" id="new-brief" type="button" aria-describedby="new-brief-help">New brief</button>
+      <button class="cp-new" id="new-brief" type="button" aria-describedby="new-brief-help">Clear brief</button>
       <a class="cp-top-link" href="../">The Workbench</a>
     </div>
   </div>
 </header>
-<p class="cp-sr-only" id="new-brief-help">Clears this topic, instructions, result, and attachments. Keeps your saved settings.</p>
+<p class="cp-sr-only" id="new-brief-help">Clears this topic, instructions, prompt, and attachments. Keeps your saved settings.</p>
 <main id="main" class="cp-main">
   <h1 class="cp-sr-only">Lemo-Opuscar Composer</h1>
+  <div class="cp-workspace">
+  <section class="cp-tabpanel cp-tabpanel-brief" id="tab-brief" role="tabpanel" aria-labelledby="tab-brief-tab" tabindex="0">
   <div class="cp-stage" id="stage">
     <section class="cp-empty" id="empty-state" aria-labelledby="cp-h">
       <h2 class="cp-empty-title" id="cp-h">What film should we make?</h2>
@@ -479,134 +284,266 @@ def render(styles):
         </div>
       </div>
     </form>
-    <details class="cp-narration" id="narration-panel">
-      <summary class="cp-narration-summary">
-        <span>Local narration</span>
-        <span class="cp-narration-badge" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</span>
-      </summary>
-      <div class="cp-narration-body">
-        <p class="cp-panel-sub">Edit the English narration source, save it, then record. The launcher groups sentences into natural TTS lines, sends them serially through AI33 with a short throttle, and runs local Whisper afterwards. Sinhala translation runs through the local launcher's A6 adapter and stays in this browser session. This page never receives the AI33 or A6 token.</p>
-        <div class="cp-narration-setup">
-          <div class="cp-narration-setup-main">
-            <div class="cp-narration-toolbar" role="group" aria-label="Sentence lines and Sinhala translation">
-              <div class="cp-narration-toolbar-title">
-                <h3 class="cp-narration-subtitle">Sentence lines</h3>
-                <p class="cp-narration-toolbar-count" id="narration-toolbar-count">Loading lines…</p>
-              </div>
-              <div class="cp-narration-toolbar-group cp-narration-toolbar-project">
-                <div class="cp-field">
-                  <label class="cp-label" for="narration-project">Video project</label>
-                  <select id="narration-project" aria-describedby="narration-project-help">
-                    <option value="">Loading projects…</option>
-                  </select>
-                </div>
-                <button class="cp-mini" id="narration-refresh" type="button" aria-describedby="narration-project-help">Refresh projects</button>
-                <div class="cp-field">
-                  <label class="cp-label" for="narration-voice">Voice</label>
-                  <select id="narration-voice" aria-describedby="narration-voice-help">
-                    <option value="clone_2698781" data-name="Aaron Ralby" selected>Aaron Ralby — clone_2698781</option>
-                  </select>
-                </div>
-              </div>
-              <div class="cp-narration-toolbar-group cp-narration-toolbar-translate" role="group" aria-label="Sinhala translation controls">
-                <div class="cp-field">
-                  <label class="cp-label" for="narration-translate-model">Translation model</label>
-                  <select id="narration-translate-model" aria-describedby="narration-translate-status narration-translate-help" disabled>
-                    <option value="">Checking A6 models…</option>
-                  </select>
-                </div>
-                <div class="cp-field cp-narration-translation-field-language">
-                  <label class="cp-label" for="narration-translate-language">Language</label>
-                  <select id="narration-translate-language" aria-describedby="narration-translate-status narration-translate-help" disabled>
-                    <option value="si" selected>Sinhala</option>
-                  </select>
-                </div>
-                <div class="cp-narration-translation-actions">
-                  <button class="cp-save" id="narration-translate" type="button" disabled>Translate</button>
-                  <button class="cp-mini" id="narration-translate-refresh" type="button" disabled>Refresh models</button>
-                </div>
-              </div>
+    <p class="cp-scope">Built locally. Prompt text only. Local narration runs only through the local launcher, after an explicit paid line and voice confirmation; this page never receives the AI33 token. Sinhala translation runs through the local launcher's A6 adapter, is view-only, and stays in this browser session; the page never receives the A6 token.</p>
+  </div>
+  </section>
+  <section class="cp-tabpanel cp-tabpanel-narration" id="tab-narration" role="tabpanel" aria-labelledby="tab-narration-tab" tabindex="0" hidden>
+    <div class="cp-narration" id="narration-panel">
+      <div class="cp-narration-head">
+        <div class="cp-narration-head-main">
+          <h2 class="cp-narration-title">Narration workspace</h2>
+          <p class="cp-narration-service" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</p>
+        </div>
+        <p class="cp-narration-toolbar-count" id="narration-toolbar-count">Loading lines…</p>
+      </div>
+      <details class="cp-narration-utility" id="narration-utility">
+        <summary class="cp-narration-utility-summary">
+          <span class="cp-narration-utility-label">Project and translation</span>
+          <span class="cp-narration-utility-meta" id="narration-utility-meta">Loading projects…</span>
+          <span class="cp-narration-utility-state" id="narration-utility-state">Checking A6…</span>
+        </summary>
+        <div class="cp-narration-utility-body">
+          <div class="cp-narration-toolbar cp-narration-toolbar-project" role="group" aria-label="Video project and voice">
+            <div class="cp-field">
+              <label class="cp-label" for="narration-project">Video project</label>
+              <select id="narration-project" aria-describedby="narration-project-help">
+                <option value="">Loading projects…</option>
+              </select>
             </div>
-            <p class="cp-help cp-narration-toolbar-help">
-              <span id="narration-project-help">Projects are safe folders under videos/; only the selected project's voice/ directory is written.</span>
-              <span id="narration-voice-help">Default voice: Aaron Ralby (clone_2698781).</span>
-            </p>
-            <p class="cp-narration-translation-status" id="narration-translate-status" role="status" aria-live="polite">Checking A6 translation…</p>
-            <p class="cp-help" id="narration-translate-help">Sinhala only. The translation is view-only, stays in this browser session, and is never saved or sent to narration.</p>
-            <div class="cp-narration-audio-bar" id="narration-audio-bar" hidden>
-              <audio class="cp-narration-audio" id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden></audio>
-              <p class="cp-narration-audio-label" id="narration-audio-label" role="status" aria-live="polite">Choose a line to play.</p>
+            <button class="cp-mini cp-narration-toolbar-action" id="narration-refresh" type="button" aria-describedby="narration-project-help">Refresh</button>
+            <div class="cp-field">
+              <label class="cp-label" for="narration-voice">Voice</label>
+              <select id="narration-voice" aria-describedby="narration-voice-help">
+                <option value="clone_2698781" data-name="Aaron Ralby" selected>Aaron Ralby — clone_2698781</option>
+              </select>
             </div>
-            <div class="cp-narration-source-pair">
-              <div class="cp-narration-source">
-                <div class="cp-narration-lines-head">
-                  <h3 class="cp-narration-subtitle">English source</h3>
-                  <p class="cp-narration-source-status" id="narration-source-status" role="status" aria-live="polite">Loading saved source…</p>
-                  <button class="cp-mini" id="narration-save" type="button">Save source</button>
-                </div>
-                <label class="cp-sr-only" for="narration-source">English narration source</label>
-                <textarea id="narration-source" rows="8" maxlength="200000" spellcheck="true" autocomplete="off" placeholder="Paste or write the English narration script. Blank lines separate paragraphs." aria-describedby="narration-source-help narration-source-meta narration-source-status"></textarea>
-                <div class="cp-narration-source-foot">
-                  <p class="cp-narration-source-meta" id="narration-source-meta">Checking saved source…</p>
-                  <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
-                </div>
-                <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
-              </div>
-              <div class="cp-narration-translation" id="narration-translation">
-                <div class="cp-narration-lines-head">
-                  <h3 class="cp-narration-subtitle">Sinhala translation</h3>
-                  <p class="cp-narration-source-status" id="narration-translation-state" role="status" aria-live="polite">Not translated yet.</p>
-                </div>
-                <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false" data-empty="true">
-                  <p class="cp-narration-translation-empty" id="narration-translation-empty">No translation yet. Use Translate in the toolbar to preview Sinhala here. View only; session only; not saved.</p>
-                  <ol class="cp-narration-translation-lines" id="narration-translation-lines" aria-label="Sinhala translation lines" hidden></ol>
-                  <pre class="cp-narration-translation-text" id="narration-translation-text" lang="si" tabindex="0" aria-label="Translated Sinhala text" hidden></pre>
-                </div>
-              </div>
-            </div>
-            <details class="cp-narration-segments" id="narration-segments-details">
-              <summary>Preview saved lines <span class="cp-help" id="narration-segments-summary">Checking lines…</span></summary>
-              <ol class="cp-narration-lines" id="narration-lines" aria-label="Saved narration lines"></ol>
-            </details>
           </div>
-          <div class="cp-narration-controls">
-            <div class="cp-narration-controls-head">
-              <h3 class="cp-narration-subtitle">Recording</h3>
-              <p class="cp-help" id="narration-count" role="status" aria-live="polite">Checking saved source…</p>
+          <div class="cp-narration-toolbar cp-narration-toolbar-translate" role="group" aria-label="Sinhala translation controls">
+            <div class="cp-field">
+              <label class="cp-label" for="narration-translate-model">Translation model</label>
+              <select id="narration-translate-model" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                <option value="">Checking A6 models…</option>
+              </select>
             </div>
-            <div class="cp-narration-controls-body">
-              <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
-              <p class="cp-narration-paid" id="narration-paid" role="status" aria-live="polite">Choose a project and save an English source.</p>
-              <label class="cp-check cp-narration-confirm" for="narration-confirm">
-                <input id="narration-confirm" type="checkbox">
-                <span>I approve up to <strong id="narration-paid-count">0</strong> paid AI33 line <span id="narration-paid-noun">requests</span> with <strong id="narration-paid-voice">Aaron Ralby (clone_2698781)</strong>.</span>
-              </label>
+            <div class="cp-field">
+              <label class="cp-label" for="narration-translate-language">Language</label>
+              <select id="narration-translate-language" aria-describedby="narration-translate-status narration-translate-help" disabled>
+                <option value="si" selected>Sinhala</option>
+              </select>
             </div>
-            <div class="cp-narration-actions">
-              <button class="cp-save" id="narration-submit" type="button" disabled>Generate narration</button>
-              <button class="cp-mini" id="narration-stop" type="button" hidden>Stop after current line</button>
-              <button class="cp-mini" id="narration-retry" type="button" hidden>Retry unfinished</button>
+            <div class="cp-narration-translation-actions">
+              <button class="cp-save" id="narration-translate" type="button" disabled>Translate</button>
+              <button class="cp-mini" id="narration-translate-refresh" type="button" disabled>Refresh models</button>
             </div>
-            <p class="cp-help cp-narration-recording-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
-            <p class="cp-warn" id="narration-warning" role="status" aria-live="polite" hidden></p>
-            <div class="cp-narration-job" id="narration-job" hidden>
-              <p class="cp-status" id="narration-status" role="status" aria-live="polite"></p>
-              <progress class="cp-narration-progress" id="narration-progress" max="1" value="0" aria-label="Narration job progress" hidden></progress>
-              <pre class="cp-pre cp-narration-log" id="narration-log" aria-label="Narration job log" hidden></pre>
+          </div>
+          <p class="cp-help cp-narration-toolbar-help">
+            <span id="narration-project-help">Projects are safe folders under videos/; only the selected project's voice/ directory is written.</span>
+            <span id="narration-voice-help">Default voice: Aaron Ralby (clone_2698781).</span>
+          </p>
+          <p class="cp-narration-translation-status" id="narration-translate-status" role="status" aria-live="polite">Checking A6 translation…</p>
+          <p class="cp-help" id="narration-translate-help">Sinhala only. The translation is view-only, stays in this browser session, and is never saved or sent to narration.</p>
+        </div>
+      </details>
+      <div class="cp-narration-compare" aria-labelledby="narration-compare-title">
+        <div class="cp-narration-compare-head">
+          <div>
+            <h3 class="cp-narration-compare-title" id="narration-compare-title">English / Sinhala</h3>
+            <p class="cp-narration-compare-sub">Source and line-aligned translation</p>
+          </div>
+          <p class="cp-narration-compare-status" id="narration-compare-status" role="status" aria-live="polite">Loading saved source…</p>
+        </div>
+        <div class="cp-narration-audio-bar" id="narration-audio-bar" hidden>
+          <audio class="cp-narration-audio" id="narration-audio" controls preload="metadata" aria-describedby="narration-audio-label" hidden></audio>
+          <p class="cp-narration-audio-label" id="narration-audio-label" role="status" aria-live="polite">Choose a line to play.</p>
+        </div>
+        <div class="cp-narration-source-pair">
+          <div class="cp-narration-source">
+            <div class="cp-narration-lines-head">
+              <h4 class="cp-narration-subtitle">English source</h4>
+              <p class="cp-narration-source-status" id="narration-source-status" role="status" aria-live="polite">Loading saved source…</p>
+              <button class="cp-mini" id="narration-save" type="button">Save source</button>
+            </div>
+            <label class="cp-sr-only" for="narration-source">English narration source</label>
+            <textarea id="narration-source" rows="8" maxlength="200000" spellcheck="true" autocomplete="off" placeholder="Paste or write the English narration script. Blank lines separate paragraphs." aria-describedby="narration-source-help narration-source-meta narration-source-status"></textarea>
+            <div class="cp-narration-source-foot">
+              <p class="cp-narration-source-meta" id="narration-source-meta">Checking saved source…</p>
+              <p class="cp-help" id="narration-source-help">Blank lines separate paragraphs. Short sentences are merged into lines of roughly 8–30 words; overlong text is split at clauses. English only.</p>
+            </div>
+            <p class="cp-warn" id="narration-source-warning" role="status" aria-live="polite" hidden></p>
+          </div>
+          <div class="cp-narration-translation" id="narration-translation">
+            <div class="cp-narration-lines-head">
+              <h4 class="cp-narration-subtitle">Sinhala translation</h4>
+              <p class="cp-narration-source-status" id="narration-translation-state" role="status" aria-live="polite">Not translated yet.</p>
+            </div>
+            <div class="cp-narration-translation-output" id="narration-translation-output" role="region" aria-label="Sinhala translation" aria-busy="false" data-empty="true">
+              <p class="cp-narration-translation-empty" id="narration-translation-empty">No translation yet. Use Translate in the toolbar to preview Sinhala here. View only; session only; not saved.</p>
+              <ol class="cp-narration-translation-lines" id="narration-translation-lines" aria-label="Sinhala translation lines" hidden></ol>
+              <pre class="cp-narration-translation-text" id="narration-translation-text" lang="si" tabindex="0" aria-label="Translated Sinhala text" hidden></pre>
             </div>
           </div>
         </div>
-        <section class="cp-narration-review" id="narration-review" aria-labelledby="narration-review-title" hidden>
-          <div class="cp-narration-review-head">
-            <h3 class="cp-narration-subtitle" id="narration-review-title">Listen and compare</h3>
-            <p class="cp-narration-review-summary" id="narration-review-summary" role="status" aria-live="polite">No takes yet.</p>
-            <button class="cp-mini" id="narration-takes-refresh" type="button">Refresh takes</button>
+        <details class="cp-narration-segments" id="narration-segments-details">
+          <summary>Preview saved lines <span class="cp-help" id="narration-segments-summary">Checking lines…</span></summary>
+          <ol class="cp-narration-lines" id="narration-lines" aria-label="Saved narration lines"></ol>
+        </details>
+      </div>
+      <section class="cp-narration-review" id="narration-review" aria-labelledby="narration-review-title" hidden>
+        <div class="cp-narration-review-head">
+          <h3 class="cp-narration-subtitle" id="narration-review-title">Listen and compare</h3>
+          <p class="cp-narration-review-summary" id="narration-review-summary" role="status" aria-live="polite">No takes yet.</p>
+          <button class="cp-mini" id="narration-takes-refresh" type="button">Refresh takes</button>
+        </div>
+        <ol class="cp-narration-takes" id="narration-takes" aria-label="Narration takes"></ol>
+      </section>
+      <p class="cp-warn cp-narration-warning" id="narration-warning" role="status" aria-live="polite" hidden></p>
+      <details class="cp-narration-record" id="narration-recording">
+        <summary class="cp-narration-record-summary">
+          <span class="cp-narration-record-label">Recording</span>
+          <span class="cp-help" id="narration-count" role="status" aria-live="polite">Checking saved source…</span>
+        </summary>
+        <div class="cp-narration-record-body">
+          <label class="cp-check" for="narration-no-asr"><input id="narration-no-asr" type="checkbox"> Skip the local Whisper transcript and word timing (--no-asr; faster)</label>
+          <p class="cp-narration-paid" id="narration-paid" role="status" aria-live="polite">Choose a project and save an English source.</p>
+          <label class="cp-check cp-narration-confirm" for="narration-confirm">
+            <input id="narration-confirm" type="checkbox">
+            <span>I approve up to <strong id="narration-paid-count">0</strong> paid AI33 line <span id="narration-paid-noun">requests</span> with <strong id="narration-paid-voice">Aaron Ralby (clone_2698781)</strong>.</span>
+          </label>
+          <div class="cp-narration-actions">
+            <button class="cp-save" id="narration-submit" type="button" disabled>Generate narration</button>
+            <button class="cp-mini" id="narration-stop" type="button" hidden>Stop after current line</button>
+            <button class="cp-mini" id="narration-retry" type="button" hidden>Retry unfinished</button>
           </div>
-          <ol class="cp-narration-takes" id="narration-takes" aria-label="Narration takes"></ol>
+          <p class="cp-help cp-narration-recording-help" id="narration-lines-help">Each saved line is one paid AI33 request. Requests run one at a time with a short throttle; completed takes are reused on resume. Stop finishes the current line, then stops.</p>
+          <div class="cp-narration-job" id="narration-job" hidden>
+            <p class="cp-status" id="narration-status" role="status" aria-live="polite"></p>
+            <progress class="cp-narration-progress" id="narration-progress" max="1" value="0" aria-label="Narration job progress" hidden></progress>
+            <pre class="cp-pre cp-narration-log" id="narration-log" aria-label="Narration job log" hidden></pre>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+  <section class="cp-tabpanel cp-tabpanel-studio" id="tab-studio" role="tabpanel" aria-labelledby="tab-studio-tab" tabindex="0" hidden>
+    <div class="cp-studio" id="studio-panel">
+      <div class="cp-studio-head">
+        <h2 class="cp-studio-title">Document Studio</h2>
+        <p class="cp-studio-badge" id="studio-service" role="status" aria-live="polite" data-state="idle">Local only</p>
+      </div>
+      <div class="cp-studio-body">
+        <p class="cp-panel-sub">Plan the channel research, spoken script, and metadata as separate handoffs. Save versioned documents under the selected video project, then copy a handoff into your agent chat. This section never calls YouTube MCP, Browser Neo, TinyFish, Keyword Planner, AI33, A6, or any paid service.</p>
+        <div class="cp-studio-setup">
+          <div class="cp-field cp-studio-project">
+            <label class="cp-label" for="studio-project">Video project</label>
+            <div class="cp-studio-project-row">
+              <select id="studio-project">
+                <option value="">Loading projects…</option>
+              </select>
+              <button class="cp-mini" id="studio-refresh-projects" type="button">Refresh projects</button>
+            </div>
+            <p class="cp-help">Only safe project folders under videos/ are listed. Project versions are appended under studio/; the pinned channel profile lives in the workspace channel store and is reused across video projects. Approved script export writes the narration source and its derived lines. No secrets are stored.</p>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-channel">Channel profile</label>
+            <textarea id="studio-channel" rows="3" maxlength="8000" placeholder="Who the channel is for, its promise, recurring formats, audience, and what makes it distinct."></textarea>
+            <div class="cp-studio-profile-row">
+              <button class="cp-mini" id="studio-pin-profile" type="button">Pin channel profile</button>
+              <button class="cp-mini" id="studio-load-profile" type="button">Load pinned profile</button>
+              <p class="cp-help" id="studio-profile-status" role="status" aria-live="polite">No pinned channel profile yet; it is reused across video projects.</p>
+            </div>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-brief">Video brief</label>
+            <textarea id="studio-brief" rows="3" maxlength="8000" placeholder="The specific video: topic, angle, audience, promise, and any must-have facts. If blank, the Composer brief is used."></textarea>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-runtime">Runtime or word count target</label>
+            <input id="studio-runtime" type="text" maxlength="200" placeholder="e.g. 9 minutes or 1,350 words. Blank uses the Composer's Video length.">
+            <p class="cp-help">Saved with the video brief. The script handoff asks the agent to estimate runtime at 150 words per minute and flag a mismatch over 10 percent.</p>
+          </div>
+          <div class="cp-field cp-wide">
+            <label class="cp-label" for="studio-channel-research">Saved competitor research</label>
+            <div class="cp-studio-project-row">
+              <select id="studio-channel-research">
+                <option value="">No pinned competitor research</option>
+              </select>
+              <button class="cp-mini" id="studio-pin-research" type="button" disabled>Pin research</button>
+            </div>
+            <p class="cp-help" id="studio-research-status" role="status" aria-live="polite">No saved competitor research pinned. Generate channel research, save the returned result, then pin a version for script and metadata handoffs.</p>
+          </div>
+          <div class="cp-field">
+            <label class="cp-label" for="studio-competitors">Competitor URLs</label>
+            <textarea id="studio-competitors" rows="4" placeholder="One channel or video URL per line. Use a recent and popular mix of 2–3 videos per competitor."></textarea>
+            <p class="cp-help">The handoff tells the agent to use YouTube MCP first and to disclose unavailable transcripts or timestamps.</p>
+          </div>
+          <div class="cp-field">
+            <label class="cp-label" for="studio-thumbnails">Attached thumbnail references</label>
+            <textarea id="studio-thumbnails" rows="4" placeholder="One URL or local path per line. Only sent when you confirm below."></textarea>
+            <p class="cp-help">Attach thumbnail files with the Composer’s Attach control, or paste their paths or URLs here. The handoff will not include these references unless you confirm the authorization below. Image generation stays optional and paid-gated.</p>
+            <label class="cp-check" for="studio-thumbnail-authorized"><input id="studio-thumbnail-authorized" type="checkbox"> I confirm I may use these competitor thumbnails as reference only, never copying the artwork.</label>
+            <label class="cp-check" for="studio-image-authorized"><input id="studio-image-authorized" type="checkbox"> I authorize at most one reference image for the optional paid A6 gate (handoff only).</label>
+            <label class="cp-sr-only" for="studio-image-reference">Single image reference</label>
+            <input id="studio-image-reference" type="text" list="studio-image-reference-options" placeholder="Choose a confirmed thumbnail reference or paste one saved path or URL (handoff only)" disabled>
+            <datalist id="studio-image-reference-options"></datalist>
+            <p class="cp-help">Only this exact reference is carried when the A6 gate is authorized; no still is generated.</p>
+          </div>
+        </div>
+        <div class="cp-studio-actions" aria-label="Generate a studio handoff">
+          <button class="cp-save" id="studio-generate-channel" type="button">Generate channel handoff</button>
+          <button class="cp-save" id="studio-generate-script" type="button">Generate script handoff</button>
+          <button class="cp-save" id="studio-generate-metadata" type="button">Generate metadata handoff</button>
+        </div>
+        <section class="cp-studio-handoff-wrap" aria-labelledby="studio-handoff-title">
+          <div class="cp-studio-handoff-head">
+            <h3 class="cp-studio-subtitle" id="studio-handoff-title">No handoff generated yet.</h3>
+            <div class="cp-studio-handoff-actions">
+              <button class="cp-mini" id="studio-copy" type="button" disabled>Copy handoff</button>
+              <button class="cp-mini" id="studio-save" type="button" disabled>Save result version</button>
+            </div>
+          </div>
+          <pre class="cp-pre cp-studio-handoff" id="studio-handoff" tabindex="0" aria-label="Generated studio handoff"></pre>
+          <label class="cp-label" for="studio-result">Returned agent output</label>
+          <textarea class="cp-studio-result" id="studio-result" rows="7" maxlength="200000" placeholder="Paste the agent's returned result here. Save result version stores this returned output, not the handoff prompt."></textarea>
+          <p class="cp-help" id="studio-result-status" role="status" aria-live="polite">Run the handoff and paste the returned output here.</p>
+          <p class="cp-help" id="studio-status" role="status" aria-live="polite">Generate a handoff to copy into the agent chat, then save the returned output as a versioned document.</p>
+        </section>
+        <section class="cp-studio-records-wrap" aria-labelledby="studio-records-title">
+          <div class="cp-studio-records-head">
+            <h3 class="cp-studio-subtitle" id="studio-records-title">Saved versions</h3>
+            <p class="cp-help" id="studio-records-status" role="status" aria-live="polite">Choose a project to see saved versions.</p>
+            <button class="cp-mini" id="studio-refresh-records" type="button">Refresh records</button>
+          </div>
+          <ol class="cp-studio-records" id="studio-records" aria-label="Saved studio document versions"></ol>
+        </section>
+        <section class="cp-studio-evidence" aria-labelledby="studio-evidence-title">
+          <h3 class="cp-studio-subtitle" id="studio-evidence-title">Evidence appendix</h3>
+          <p class="cp-help">Paste the Evidence appendix here, separately from the spoken script. This record keeps claim citations, provenance, source URLs, access dates, tool availability, and gaps; it is never imported or exported as narration.</p>
+          <label class="cp-sr-only" for="studio-evidence">Evidence appendix</label>
+          <textarea class="cp-studio-evidence-text" id="studio-evidence" rows="7" maxlength="200000" placeholder="Claim | source URL | access date | verification status | notes"></textarea>
+          <div class="cp-studio-import-row">
+            <button class="cp-mini" id="studio-save-evidence" type="button" disabled>Save Evidence appendix</button>
+            <p class="cp-help" id="studio-evidence-status" role="status" aria-live="polite">Paste the Evidence appendix separately from the narration.</p>
+          </div>
+        </section>
+        <section class="cp-studio-import" aria-labelledby="studio-import-title">
+          <h3 class="cp-studio-subtitle" id="studio-import-title">Import and approve a script</h3>
+          <p class="cp-help">Paste plain narration or a JSON array of complete sentences with only id and text. Export writes the approved sentences into the narration source consumed by Local narration and its derived sentence file; it does not start narration and makes no paid calls.</p>
+          <label class="cp-sr-only" for="studio-import">Script to import</label>
+          <textarea id="studio-import" rows="7" placeholder="Paste the spoken script, or a JSON array of complete id and text sentence objects."></textarea>
+          <div class="cp-studio-import-row">
+            <button class="cp-mini" id="studio-parse" type="button">Parse script</button>
+            <p class="cp-help" id="studio-import-status" role="status" aria-live="polite">Nothing parsed yet.</p>
+          </div>
+          <ol class="cp-studio-import-preview" id="studio-import-preview" aria-label="Parsed complete sentences" hidden></ol>
+          <label class="cp-check" for="studio-approve"><input id="studio-approve" type="checkbox" disabled> I approve this script as the spoken narration.</label>
+          <div class="cp-studio-export-row">
+            <button class="cp-save" id="studio-export" type="button" disabled>Export approved script to narration source</button>
+            <span class="cp-help">Exports only complete id and text sentence objects into voice/source.json and its derived voice/composer-lines.json. Sources and metadata are never exported.</span>
+          </div>
         </section>
       </div>
-    </details>
-    <p class="cp-scope">Built locally. Prompt text only. Local narration runs only through the local launcher, after an explicit paid line and voice confirmation; this page never receives the AI33 token. Sinhala translation runs through the local launcher's A6 adapter, is view-only, and stays in this browser session; the page never receives the A6 token.</p>
+    </div>
+  </section>
   </div>
   <noscript><p class="cp-noscript">This composer builds the prompt in your browser. Turn on JavaScript to use it.</p></noscript>
 </main>
@@ -619,6 +556,7 @@ def render(styles):
   </div>
 </dialog>
 <script type="module" src="../assets/compose.js"></script>
+<script type="module" src="../assets/studio.js"></script>
 </body>
 </html>
 '''
