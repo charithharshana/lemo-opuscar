@@ -10,6 +10,20 @@ import compose
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def css_block(css, selector):
+    start = css.index(selector)
+    opening = css.index('{', start)
+    depth = 0
+    for index in range(opening, len(css)):
+        if css[index] == '{':
+            depth += 1
+        elif css[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return css[opening:index + 1]
+    raise AssertionError('unclosed CSS block: %s' % selector)
+
+
 class ComposePageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -188,27 +202,54 @@ class ComposePageTest(unittest.TestCase):
                      'This page writes text', 'Prompt only'):
             self.assertNotIn(line, self.html)
 
-    def test_page_states_its_scope_in_a_compact_disclosure(self):
-        start = self.html.index('<details class="cp-scope-details">')
-        end = self.html.index('</details>', start)
-        scope = self.html[start:end]
-        self.assertIn('<summary>About provider use and data</summary>', scope)
-        for needle in ('prompt text only', 'AI33 narration', 'A6 Sinhala translation',
-                       'never receives them', 'line count and voice', 'may be paid',
-                       'disclosure confirmation', 'view-only and session-only',
-                       'Document Studio writes only local versioned text files'):
-            self.assertIn(needle, scope)
-        self.assertTrue(scope.startswith('<details class="cp-scope-details">'))
-        self.assertNotIn('<p class="cp-scope">', self.html)
-        brief_start = self.html.index('id="tab-brief"')
-        brief_end = self.html.index('id="tab-narration"')
-        self.assertIn('cp-scope-details', self.html[brief_start:brief_end])
-        self.assertEqual(self.html.count('cp-scope-details'), 1)
+    def test_provider_footer_is_removed(self):
+        self.assertNotIn('cp-scope-details', self.html)
+        self.assertNotIn('About provider use and data', self.html)
+        self.assertNotIn('Built locally, prompt text only', self.html)
+        self.assertNotIn('provider use and data', self.html.lower())
+        self.assertNotIn('<footer', self.html)
         self.assertEqual(self.html.count('<h1'), 1)
         with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
             css = handle.read()
-        self.assertIn('.cp-scope-details {', css)
-        self.assertIn('.cp-scope-details > summary {', css)
+        self.assertNotIn('.cp-scope-details', css)
+
+    def test_header_keeps_original_brand_new_brief_and_workbench(self):
+        start = self.html.index('<header class="cp-top">')
+        header = self.html[start:self.html.index('</header>', start)]
+        self.assertIn('class="cp-brand"', header)
+        self.assertIn('>OPUSCAR</span>', header)
+        self.assertIn('>Composer</span>', header)
+        self.assertIn('id="new-brief"', header)
+        self.assertIn('>New brief</button>', header)
+        self.assertIn('The Workbench', header)
+        self.assertNotIn('role="tab"', header)
+        self.assertNotIn('cp-tab', header)
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        top = css_block(css, '.cp-top-inner {')
+        self.assertIn('display: flex;', top)
+        self.assertIn('justify-content: space-between;', top)
+        self.assertIn('max-width: 1120px;', top)
+        self.assertIn('border-radius: 999px;', css_block(css, '.cp-new {'))
+
+    def test_original_centered_hero_and_lower_composer_are_preserved(self):
+        stage = self.html.index('<div class="cp-stage" id="stage">')
+        compose_zone = self.html.index('<div class="cp-compose-zone">')
+        empty = self.html.index('<section class="cp-empty"', stage)
+        self.assertLess(stage, empty)
+        self.assertLess(empty, compose_zone)
+        hero = self.html[empty:compose_zone]
+        self.assertIn('What film should we make?', hero)
+        self.assertIn('How tides work', hero)
+        self.assertIn('A family coffee farm', hero)
+        self.assertIn('<div class="cp-composer">', self.html[compose_zone:])
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        empty_block = css_block(css, '.cp-empty {')
+        self.assertIn('max-width: min(100%, 720px);', empty_block)
+        self.assertIn('margin: auto;', empty_block)
+        self.assertIn('text-align: center;', empty_block)
+        self.assertIn('width: min(100%, var(--cp-chat));', css_block(css, '.cp-form {'))
 
     def test_local_narration_panel_has_explicit_paid_confirmation(self):
         for needle in (
@@ -259,8 +300,8 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('I approve', self.html)
         self.assertIn('paid AI33 line <span id="narration-paid-noun">requests</span> with', self.html)
         self.assertIn('Stop finishes the current line', self.html)
-        self.assertIn('this page never receives them', self.html)
-        self.assertIn('view-only and session-only', self.html)
+        self.assertIn('view-only, stays in this browser session', self.html)
+        self.assertIn('never saved or sent to narration', self.html)
         self.assertIn('Skip the local Whisper transcript and word timing', self.html)
         self.assertIn('--no-asr', self.html)
         self.assertIn('id="narration-confirm" type="checkbox"', self.html)
@@ -326,37 +367,50 @@ class ComposePageTest(unittest.TestCase):
         self.assertLess(self.html.index('class="cp-narration-source-pair"'), self.html.index('id="narration-review"'))
         self.assertLess(self.html.index('id="narration-review"'), self.html.index('class="cp-narration-record"'))
 
-    def test_workspace_uses_one_tablist_and_restores_the_selected_workspace(self):
-        start = self.html.index('<div class="cp-tablist"')
-        end = self.html.index('</div>', start)
-        tablist = self.html[start:end]
-        self.assertIn('role="tablist"', tablist)
-        self.assertEqual(tablist.count('role="tab"'), 3)
-        for tab_id, panel_id, label in (
-            ('tab-brief-tab', 'tab-brief', 'New brief'),
-            ('tab-narration-tab', 'tab-narration', 'Local narration'),
-            ('tab-studio-tab', 'tab-studio', 'Document Studio'),
-        ):
-            self.assertIn('id="%s"' % tab_id, tablist)
-            self.assertIn('aria-controls="%s"' % panel_id, tablist)
-            self.assertIn('>%s</button>' % label, tablist)
-        self.assertIn('id="tab-brief" role="tabpanel" aria-labelledby="tab-brief-tab" tabindex="0"', self.html)
-        self.assertIn('id="tab-narration" role="tabpanel" aria-labelledby="tab-narration-tab" tabindex="0" hidden', self.html)
-        self.assertIn('id="tab-studio" role="tabpanel" aria-labelledby="tab-studio-tab" tabindex="0" hidden', self.html)
-        self.assertNotIn('<details class="cp-narration"', self.html)
-        self.assertNotIn('<details class="cp-studio"', self.html)
+    def test_workspace_modes_are_one_horizontal_row_of_details(self):
+        self.assertNotIn('role="tablist"', self.html)
+        self.assertNotIn('role="tabpanel"', self.html)
+        self.assertNotIn('role="tab"', self.html)
+        for old_id in ('workspace-tablist', 'tab-brief', 'tab-narration', 'tab-studio'):
+            self.assertNotIn('id="%s"' % old_id, self.html)
+
+        start = self.html.index('<div class="cp-workspaces"')
+        row = self.html[start:self.html.index('<noscript>', start)]
+        self.assertLess(self.html.index('</form>'), start)
+        self.assertEqual(row.count('<details class="cp-workspace-card"'), 2)
+        self.assertIn('id="narration-panel"', row)
+        self.assertIn('id="studio-panel"', row)
+        self.assertIn('>Local narration</span>', row)
+        self.assertIn('>Document Studio</span>', row)
+        self.assertIn('id="narration-service"', row)
+        self.assertIn('id="studio-service"', row)
+        self.assertLess(row.index('id="narration-panel"'), row.index('id="studio-panel"'))
+        self.assertIn('<details class="cp-workspace-card" id="narration-panel">', row)
+        self.assertIn('<details class="cp-workspace-card" id="studio-panel">', row)
+        studio_start = row.index('<details class="cp-workspace-card" id="studio-panel">')
+        self.assertIn('id="narration-lines"', row[:studio_start])
+        self.assertIn('id="studio-export"', row[studio_start:])
+
+        with open(os.path.join(HERE, 'assets', 'compose.css'), encoding='utf-8') as handle:
+            css = handle.read()
+        workspaces = css_block(css, '.cp-workspaces {')
+        self.assertIn('display: grid;', workspaces)
+        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr));', workspaces)
+        self.assertIn('width: min(100%, var(--cp-chat));', workspaces)
+        self.assertIn('position: fixed;', css_block(css, '.cp-workspace-card[open] {'))
+        mobile = css_block(css, '@media (max-width: 639px) {')
+        self.assertIn('.cp-workspaces { grid-template-columns: minmax(0, 1fr); gap: 8px; }', mobile)
+
         with open(os.path.join(HERE, 'assets', 'compose.js'), encoding='utf-8') as handle:
             script = handle.read()
-        self.assertIn('workspace-tablist', script)
-        self.assertIn("'ArrowRight'", script)
-        self.assertIn("'ArrowLeft'", script)
-        self.assertIn("'Home'", script)
-        self.assertIn("'End'", script)
-        self.assertIn('lemo-opuscar.composer.workspace.v1', script)
-        self.assertIn('activateWorkspace(readWorkspaceTab()', script)
+        self.assertNotIn('workspace-tablist', script)
+        self.assertNotIn('lemo-opuscar.composer.workspace.v1', script)
+        self.assertNotIn('activateWorkspace', script)
+        self.assertIn("querySelectorAll('.cp-workspace-card')", script)
+        self.assertIn("card.addEventListener('toggle'", script)
 
-    def test_document_studio_keeps_its_workspace_dom_inside_its_tab(self):
-        start = self.html.index('id="tab-studio"')
+    def test_document_studio_keeps_its_workspace_dom_inside_its_details(self):
+        start = self.html.index('id="studio-panel"')
         panel = self.html[start:self.html.index('</main>', start)]
         for needle in (
             'id="studio-panel"',
@@ -466,8 +520,7 @@ class ComposePageTest(unittest.TestCase):
         self.assertIn('width: min(100% - 32px, 1440px);', css)
         self.assertIn('.cp-narration-utility {', css)
         self.assertIn('.cp-narration-record {', css)
-        self.assertIn('.cp-tablist {', css)
-        self.assertIn('overflow-x: auto;', css)
+        self.assertIn('.cp-workspaces {', css)
 
     def test_no_paid_provider_hosts_or_generation_endpoints(self):
         for needle in ('api.a6api', 'media.a6api', 'api.ai33', 'images/generations', 'text-to-speech'):

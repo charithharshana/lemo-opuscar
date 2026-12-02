@@ -85,15 +85,8 @@ def render(styles):
       <span class="cp-brand-name">OPUSCAR</span>
       <span class="cp-brand-sub">Composer</span>
     </a>
-    <div class="cp-tabbar">
-      <div class="cp-tablist" id="workspace-tablist" role="tablist" aria-label="Composer workspace">
-        <button class="cp-tab" id="tab-brief-tab" type="button" role="tab" aria-selected="true" aria-controls="tab-brief" tabindex="0">New brief</button>
-        <button class="cp-tab" id="tab-narration-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-narration" tabindex="-1">Local narration</button>
-        <button class="cp-tab" id="tab-studio-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-studio" tabindex="-1">Document Studio</button>
-      </div>
-    </div>
     <div class="cp-top-actions">
-      <button class="cp-new" id="new-brief" type="button" aria-describedby="new-brief-help">Clear brief</button>
+      <button class="cp-new" id="new-brief" type="button" aria-describedby="new-brief-help">New brief</button>
       <a class="cp-top-link" href="../">The Workbench</a>
     </div>
   </div>
@@ -101,8 +94,6 @@ def render(styles):
 <p class="cp-sr-only" id="new-brief-help">Clears this topic, instructions, prompt, and attachments. Keeps your saved settings.</p>
 <main id="main" class="cp-main">
   <h1 class="cp-sr-only">Lemo-Opuscar Composer</h1>
-  <div class="cp-workspace">
-  <section class="cp-tabpanel cp-tabpanel-brief" id="tab-brief" role="tabpanel" aria-labelledby="tab-brief-tab" tabindex="0">
   <div class="cp-stage" id="stage">
     <section class="cp-empty" id="empty-state" aria-labelledby="cp-h">
       <h2 class="cp-empty-title" id="cp-h">What film should we make?</h2>
@@ -284,21 +275,20 @@ def render(styles):
         </div>
       </div>
     </form>
-    <details class="cp-scope-details">
-      <summary>About provider use and data</summary>
-      <p>Built locally, prompt text only: AI33 narration and A6 Sinhala translation run only through the local launcher, which holds the tokens; this page never receives them. AI33 is paid after you confirm the line count and voice; A6 translation may be paid, requires a disclosure confirmation on each request, is view-only and session-only; Document Studio writes only local versioned text files and never calls a provider.</p>
-    </details>
-  </div>
-  </section>
-  <section class="cp-tabpanel cp-tabpanel-narration" id="tab-narration" role="tabpanel" aria-labelledby="tab-narration-tab" tabindex="0" hidden>
-    <div class="cp-narration" id="narration-panel">
-      <div class="cp-narration-head">
-        <div class="cp-narration-head-main">
-          <h2 class="cp-narration-title">Narration workspace</h2>
-          <p class="cp-narration-service" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</p>
-        </div>
-        <p class="cp-narration-toolbar-count" id="narration-toolbar-count">Loading lines…</p>
-      </div>
+    <div class="cp-workspaces" aria-label="Composer workspaces">
+      <details class="cp-workspace-card" id="narration-panel">
+        <summary class="cp-workspace-summary">
+          <span class="cp-workspace-chevron" aria-hidden="true"></span>
+          <span class="cp-workspace-name">Local narration</span>
+          <span class="cp-narration-service cp-workspace-meta" id="narration-service" role="status" aria-live="polite">Checking the local launcher…</span>
+        </summary>
+        <div class="cp-narration">
+          <div class="cp-narration-head">
+            <div class="cp-narration-head-main">
+              <h2 class="cp-narration-title">Narration workspace</h2>
+            </div>
+            <p class="cp-narration-toolbar-count" id="narration-toolbar-count">Loading lines…</p>
+          </div>
       <details class="cp-narration-utility" id="narration-utility">
         <summary class="cp-narration-utility-summary">
           <span class="cp-narration-utility-label">Project and translation</span>
@@ -425,14 +415,18 @@ def render(styles):
           </div>
         </div>
       </details>
-    </div>
-  </section>
-  <section class="cp-tabpanel cp-tabpanel-studio" id="tab-studio" role="tabpanel" aria-labelledby="tab-studio-tab" tabindex="0" hidden>
-    <div class="cp-studio" id="studio-panel">
-      <div class="cp-studio-head">
-        <h2 class="cp-studio-title">Document Studio</h2>
-        <p class="cp-studio-badge" id="studio-service" role="status" aria-live="polite" data-state="idle">Local only</p>
-      </div>
+        </div>
+      </details>
+      <details class="cp-workspace-card" id="studio-panel">
+        <summary class="cp-workspace-summary">
+          <span class="cp-workspace-chevron" aria-hidden="true"></span>
+          <span class="cp-workspace-name">Document Studio</span>
+          <span class="cp-studio-badge cp-workspace-meta" id="studio-service" role="status" aria-live="polite" data-state="idle">Local only</span>
+        </summary>
+        <div class="cp-studio">
+          <div class="cp-studio-head">
+            <h2 class="cp-studio-title">Document Studio</h2>
+          </div>
       <div class="cp-studio-body">
         <p class="cp-panel-sub">Plan the channel research, spoken script, and metadata as separate handoffs. Save versioned documents under the selected video project, then copy a handoff into your agent chat. This section never calls YouTube MCP, Browser Neo, TinyFish, Keyword Planner, AI33, A6, or any paid service.</p>
         <div class="cp-studio-setup">
@@ -545,8 +539,9 @@ def render(styles):
           </div>
         </section>
       </div>
+        </div>
+      </details>
     </div>
-  </section>
   </div>
   <noscript><p class="cp-noscript">This composer builds the prompt in your browser. Turn on JavaScript to use it.</p></noscript>
 </main>

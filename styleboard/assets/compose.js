@@ -1091,61 +1091,24 @@ function init() {
     }
   };
 
-  const WORKSPACE_KEY = 'lemo-opuscar.composer.workspace.v1';
-  const workspaceTablist = byId('workspace-tablist');
-  const workspaceTabs = workspaceTablist
-    ? Array.from(workspaceTablist.querySelectorAll('[role="tab"]'))
-    : [];
-
-  const readWorkspaceTab = () => {
-    const fallback = workspaceTabs.length ? workspaceTabs[0].id : '';
-    try {
-      const saved = storage ? storage.getItem(WORKSPACE_KEY) : '';
-      return workspaceTabs.some(tab => tab.id === saved) ? saved : fallback;
-    } catch (e) {
-      return fallback;
+  const workspaceCards = Array.from(document.querySelectorAll('.cp-workspace-card'));
+  const closeWorkspaceCards = except => {
+    for (const card of workspaceCards) {
+      if (card !== except && card.open) card.open = false;
     }
   };
-
-  const activateWorkspace = (id, options = {}) => {
-    if (!workspaceTabs.length) return;
-    const selected = workspaceTabs.find(tab => tab.id === id) || workspaceTabs[0];
-    for (const tab of workspaceTabs) {
-      const isSelected = tab === selected;
-      tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-      tab.tabIndex = isSelected ? 0 : -1;
-      const panel = byId(tab.getAttribute('aria-controls'));
-      if (panel) panel.hidden = !isSelected;
-    }
-    if (options.focus) selected.focus();
-    if (options.persist !== false && storage) {
-      try {
-        storage.setItem(WORKSPACE_KEY, selected.id);
-      } catch (e) {}
-    }
-    if (selected.id === 'tab-narration-tab') loadTranslationCatalog();
-  };
-
-  if (workspaceTablist) {
-    workspaceTablist.addEventListener('click', event => {
-      const tab = event.target && event.target.closest ? event.target.closest('[role="tab"]') : null;
-      if (tab) activateWorkspace(tab.id);
-    });
-    workspaceTablist.addEventListener('keydown', event => {
-      const tab = event.target && event.target.closest ? event.target.closest('[role="tab"]') : null;
-      if (!tab) return;
-      const index = workspaceTabs.indexOf(tab);
-      if (index < 0) return;
-      let next = -1;
-      if (event.key === 'ArrowRight') next = (index + 1) % workspaceTabs.length;
-      else if (event.key === 'ArrowLeft') next = (index - 1 + workspaceTabs.length) % workspaceTabs.length;
-      else if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = workspaceTabs.length - 1;
-      if (next < 0) return;
-      event.preventDefault();
-      activateWorkspace(workspaceTabs[next].id, { focus: true });
+  for (const card of workspaceCards) {
+    card.addEventListener('toggle', () => {
+      if (!card.open) return;
+      closeWorkspaceCards(card);
+      if (card.id === 'narration-panel') loadTranslationCatalog();
     });
   }
+  document.addEventListener('click', event => {
+    for (const card of workspaceCards) {
+      if (card.open && !card.contains(event.target)) card.open = false;
+    }
+  });
 
   const setHint = text => {
     if (hint) hint.textContent = text;
@@ -3066,7 +3029,6 @@ function init() {
   };
 
   const startNewBrief = () => {
-    activateWorkspace('tab-brief-tab');
     const plan = newBriefPlan(state.hasSavedSettings ? state.savedSettings : null);
     if (topic) topic.value = plan.topic;
     if (instructions) instructions.value = plan.instructions;
@@ -3360,7 +3322,6 @@ function init() {
 
   if (newBrief) {
     newBrief.addEventListener('click', () => {
-      activateWorkspace('tab-brief-tab');
       wantsNewBrief();
     });
   }
@@ -3399,6 +3360,13 @@ function init() {
       settings.open = false;
       const summary = settings.querySelector('summary');
       if (summary) summary.focus();
+      return;
+    }
+    const openWorkspace = workspaceCards.find(card => card.open);
+    if (openWorkspace) {
+      openWorkspace.open = false;
+      const summary = openWorkspace.querySelector('summary');
+      if (summary) summary.focus();
     }
   });
 
@@ -3407,7 +3375,6 @@ function init() {
   renderAttachments();
   if (stage && transcript && transcript.hidden) stage.scrollTop = 0;
   refresh();
-  activateWorkspace(readWorkspaceTab(), { persist: false });
   renderNarrationVoices([]);
   loadCatalog();
   loadNarrationProjects();
